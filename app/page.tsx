@@ -46,7 +46,7 @@ const automations = [
 ];
 
 const capabilities = [
-  { name: "Agenda e agendamento online", description: "O cliente escolhe serviço, profissional e horário pelo app. A equipe acompanha a disponibilidade e os atendimentos na mesma agenda." },
+  { name: "Agenda e agendamento online", description: "O cliente escolhe serviço, profissional e horário pelo app e, se quiser, anexa uma foto do corte ou do risquinho que deseja. A equipe vê tudo na mesma agenda." },
   { name: "Caixa e comandas", description: "Abra a comanda a partir da reserva, lance serviços e produtos, registre pagamentos e acompanhe o fechamento do dia." },
   { name: "Comissões da equipe", description: "Configure regras por profissional, serviço, produto ou plano e confira os valores devidos no fechamento." },
   { name: "Estoque e venda de produtos", description: "Cadastre produtos, registre entradas e saídas e acompanhe o saldo conforme as vendas são lançadas." },
@@ -122,7 +122,17 @@ function Agenda() {
   </div>;
 }
 
-type ChatLine = { from: "crm" | "cliente" | "agenda"; text: string };
+type ChatLine = { from: "crm" | "cliente" | "agenda"; text: string; photo?: boolean };
+
+/** Foto de referência ilustrativa (desenho de um corte com risquinho). */
+function RefPhoto({ size = 64 }: { size?: number }) {
+  return <svg className="ref-photo" viewBox="0 0 64 64" width={size} height={size} role="img" aria-label="Foto de referência do risquinho">
+    <rect width="64" height="64" rx="10" fill="#1a2116" />
+    <path d="M20 54c0-6 3-9 6-11-4-3-7-8-7-15 0-10 7-17 15-17s15 6 15 15c0 3-1 5-2 7l3 5-4 1c0 4-2 6-5 6h-3l-1 9z" fill="#2c3527" />
+    <path d="M21 26c2-9 8-14 14-14 7 0 13 5 14 12-6-3-12-4-18-3-4 1-7 3-10 5z" fill="#0c100a" />
+    <path d="M24 30c5-4 10-5 15-4M25 34l6-3" stroke="#a3f910" strokeWidth="1.8" strokeLinecap="round" fill="none" />
+  </svg>;
+}
 const chats: { name: string; phone: string; tag: string; time: string; lines: ChatLine[] }[] = [
   { name: "Caio Ribeiro", phone: "(11) 98764-2210", tag: "Lembrete", time: "15:00", lines: [
     { from: "crm", text: "Oi, Caio! Seu horário é hoje às 15h30, corte + barba com o Lucas. Podemos confirmar?" },
@@ -133,8 +143,8 @@ const chats: { name: string; phone: string; tag: string; time: string; lines: Ch
     { from: "crm", text: "Oi, Pedro! Já faz 16 dias desde o seu último corte. Quer marcar o próximo?" },
     { from: "cliente", text: "Bora! Tem sábado de manhã?" },
     { from: "crm", text: "Tem sim: 9h, 10h ou 11h30. Qual fica melhor?" },
-    { from: "cliente", text: "10h" },
-    { from: "agenda", text: "Agendado: sábado, 10h, com o Caio" },
+    { from: "cliente", text: "10h. Quero fazer esse risquinho aqui", photo: true },
+    { from: "agenda", text: "Agendado: sábado, 10h · foto de referência anexada" },
   ] },
   { name: "Marcos Souza", phone: "(21) 99820-1175", tag: "Aniversário", time: "09:00", lines: [
     { from: "crm", text: "Parabéns, Marcos! Seu presente é 15% de desconto no próximo corte. Bora reservar?" },
@@ -186,7 +196,7 @@ function CrmInbox() {
     <div className="inbox-chat">
       <div className="chat-top"><span className="avatar">{initials(chats[chat].name)}</span><div><b>{chats[chat].name}</b><small>{chats[chat].phone} · WhatsApp · {chats[chat].tag.toLowerCase()} automático</small></div></div>
       <div className="chat-body" key={chat}>
-        {lines.slice(0, shown).map((l, i) => <p key={i} className={"msg " + l.from}>{l.from === "agenda" && <Icon name="calendar" />}{l.text}</p>)}
+        {lines.slice(0, shown).map((l, i) => <p key={i} className={"msg " + l.from + (l.photo ? " with-photo" : "")}>{l.photo && <RefPhoto size={120} />}{l.from === "agenda" && <Icon name="calendar" />}{l.text}</p>)}
         {typing && next && <p className={"msg typing-msg " + next.from} aria-hidden="true"><i /><i /><i /></p>}
       </div>
       <div className="chat-input"><span>Mensagem automática do CRM</span><Icon name="bolt" /></div>
@@ -204,6 +214,7 @@ function Phone() {
       <small>NOVO AGENDAMENTO</small><h3>Marcar corte</h3>
       <div className="phone-card"><small>SERVIÇO</small><b>Corte + barba</b><span>45 min · R$ 90,00</span></div>
       <div className="phone-card"><small>PROFISSIONAL</small><b>Caio</b><span>Escolha o horário</span></div>
+      <div className="phone-card ref-card"><RefPhoto size={38} /><div><small>FOTO DE REFERÊNCIA</small><b>risquinho.jpg</b><span>Opcional · o barbeiro vê no horário</span></div></div>
       <div className="timechips">{times.map((t, i) => <span key={t} className={i === pick ? "on" : ""}>{t}</span>)}</div>
       <div className="phone-cta">Confirmar horário</div>
     </div>

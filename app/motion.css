@@ -178,7 +178,8 @@ body{background:#000}
 .chat-top div{display:grid;min-width:0}
 .chat-top b{font-size:15px}
 .chat-top small{color:var(--sub);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.chat-body{flex:1;display:flex;flex-direction:column;gap:9px;padding:18px;min-height:300px;animation:swap .5s var(--ease)}
+.chat-body{flex:0 0 auto;display:flex;flex-direction:column;justify-content:flex-end;gap:9px;padding:18px;height:430px;overflow:hidden;animation:swap .5s var(--ease)}
+.chat-body>*{flex:0 0 auto}
 .msg{max-width:82%;margin:0;padding:10px 13px;font-size:14px;line-height:1.45;animation:pop .45s var(--spring) both}
 @keyframes pop{from{opacity:0;transform:translateY(8px) scale(.96)}}
 .msg.crm{align-self:flex-end;background:#1d3410;color:#effde2;border:1px solid #2f5418;border-radius:14px 14px 4px 14px}
@@ -200,5 +201,13 @@ body{background:#000}
   .inbox-list button.on{box-shadow:inset 0 -3px 0 var(--green)}
   .who small,.meta small{display:none}
   .who b{font-size:12px;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:90px}
-  .chat-body{min-height:340px}
+  .chat-body{height:440px}
 }
+
+/* ---- Foto de referência (risquinho) ------------------------------------------------ */
+.ref-photo{display:block;flex:0 0 auto;border-radius:10px}
+.phone-card.ref-card{grid-template-columns:38px minmax(0,1fr);gap:9px;align-items:center;border-style:dashed;border-color:#4d6a2c}
+.ref-card div{display:grid;min-width:0}
+.ref-card span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.msg.with-photo{display:grid;gap:8px}
+.msg.with-photo .ref-photo{border-radius:10px;width:min(120px,100%);height:auto}
