@@ -97,7 +97,8 @@ export function Effects() {
 
 /** Ícones desenhados (em vez de símbolos de texto). */
 export type IconName = "check" | "calendar" | "chat" | "bolt" | "home" | "users" | "megaphone" | "sliders" | "scissors"
-  | "send" | "plus" | "left" | "right" | "clock" | "x" | "search" | "money" | "chart";
+  | "send" | "plus" | "left" | "right" | "clock" | "x" | "search" | "money" | "chart"
+  | "mic" | "clip" | "smile" | "image" | "camera" | "file" | "pin";
 
 export function Icon({ name, size = 14 }: { name: IconName; size?: number }) {
   const paths: Record<IconName, React.ReactNode> = {
@@ -119,6 +120,13 @@ export function Icon({ name, size = 14 }: { name: IconName; size?: number }) {
     search: <><circle cx="11" cy="11" r="6" /><path d="M20 20l-4.5-4.5" /></>,
     money: <><rect x="3.5" y="6.5" width="17" height="11" rx="2.5" /><circle cx="12" cy="12" r="2.5" /><path d="M7 9.5v.01M17 14.5v.01" /></>,
     chart: <path d="M4 19h16M7 16v-5M11.5 16V7M16 16v-8" />,
+    mic: <><rect x="9" y="3.5" width="6" height="11" rx="3" /><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3" /></>,
+    clip: <path d="M20 11.5l-7.8 7.8a5 5 0 0 1-7.1-7.1L13 4.3a3.4 3.4 0 0 1 4.8 4.8l-7.7 7.7a1.7 1.7 0 0 1-2.4-2.4l7.1-7.1" />,
+    smile: <><circle cx="12" cy="12" r="8.5" /><path d="M8.5 14a4.5 4.5 0 0 0 7 0M9 9.5v.01M15 9.5v.01" /></>,
+    image: <><rect x="3.5" y="4.5" width="17" height="15" rx="3" /><circle cx="9" cy="10" r="1.8" /><path d="M20.5 16l-5-5-8.5 8.5" /></>,
+    camera: <><path d="M4 8.5A2 2 0 0 1 6 6.5h2l1.5-2h5l1.5 2h2a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z" /><circle cx="12" cy="12.5" r="3.3" /></>,
+    file: <><path d="M14 3.5H7.5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2V8z" /><path d="M14 3.5V8h4.5M9 13h6M9 16.5h4" /></>,
+    pin: <><path d="M12 21s-6.5-5.6-6.5-11a6.5 6.5 0 0 1 13 0c0 5.4-6.5 11-6.5 11z" /><circle cx="12" cy="10" r="2.4" /></>,
   };
   return <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name]}</svg>;
 }

@@ -44,13 +44,18 @@ export const services = sqliteTable("services", {
   shopId: text("shop_id").notNull().references(() => barbershops.id),
   name: text("name").notNull(),
   durationMin: integer("duration_min").notNull(),
+  // Preço sugerido. 0 = a combinar (quem atende define o valor).
   priceCents: integer("price_cents").notNull(),
+  // Serviço que deixou de ser oferecido: some das marcações, o histórico fica.
+  removedAt: text("removed_at"),
 }, (t) => [index("services_shop_idx").on(t.shopId)]);
 
 export const professionals = sqliteTable("professionals", {
   id: text("id").primaryKey(),
   shopId: text("shop_id").notNull().references(() => barbershops.id),
   name: text("name").notNull(),
+  // Saiu da equipe: some da agenda e das marcações, o histórico fica.
+  removedAt: text("removed_at"),
 }, (t) => [index("professionals_shop_idx").on(t.shopId)]);
 
 export const appointments = sqliteTable("appointments", {
@@ -62,6 +67,8 @@ export const appointments = sqliteTable("appointments", {
   startsAt: text("starts_at").notNull(),
   // agendado | confirmado | concluido | cancelado | faltou
   status: text("status").notNull().default("agendado"),
+  // Valor combinado/cobrado, definido por quem atende. Vazio = usa o preço sugerido do serviço.
+  priceCents: integer("price_cents"),
   createdAt: text("created_at").notNull(),
 }, (t) => [index("appointments_shop_start_idx").on(t.shopId, t.startsAt)]);
 
@@ -110,6 +117,8 @@ export const crmMessages = sqliteTable("crm_messages", {
   reply: text("reply"),
   // Texto que o cliente respondeu (quando houver).
   replyText: text("reply_text"),
+  // Anexo da mensagem (JSON): foto, vídeo, áudio, documento ou localização.
+  attachment: text("attachment"),
   repliedAt: text("replied_at"),
 }, (t) => [
   uniqueIndex("crm_messages_dedupe_idx").on(t.shopId, t.dedupeKey),

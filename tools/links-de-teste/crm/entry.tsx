@@ -18,6 +18,8 @@ type ClaudeRuntime = { use(name: string): Promise<unknown> };
 const runtime = (window as unknown as { claude?: ClaudeRuntime }).claude;
 const dbPromise = (runtime?.use("db") ?? Promise.resolve(null)) as Promise<Db | null>;
 const userPromise = (runtime?.use("user") ?? Promise.resolve(null)) as Promise<{ isOwner(): Promise<boolean> } | null>;
+type Assets = { upload(b: Blob): Promise<{ id: string; url: string; sizeBytes: number; contentType: string }> };
+const assetsPromise = (runtime?.use("assets") ?? Promise.resolve(null)) as Promise<Assets | null>;
 
 class UserError extends Error {}
 const uuid = () => {
@@ -37,8 +39,8 @@ async function all(db: Db, name: string): Promise<Row[]> {
 
 type Data = {
   shop: Shop; settings: Settings; clients: (Client & { createdAt: string })[];
-  services: { id: string; name: string; durationMin: number; priceCents: number }[];
-  professionals: { id: string; name: string }[];
+  services: { id: string; name: string; durationMin: number; priceCents: number; removedAt?: string | null }[];
+  professionals: { id: string; name: string; removedAt?: string | null }[];
   rawAppointments: Row[]; messages: Row[]; campaigns: Row[];
 };
 
@@ -61,8 +63,9 @@ function joined(d: Data) {
   return d.rawAppointments.flatMap((a) => {
     const s = svc.get(String(a.serviceId)); const p = pro.get(String(a.professionalId));
     if (!s || !p) return [];
+    const charged = typeof a.priceCents === "number" ? a.priceCents : null;
     return [{ id: a.id, clientId: String(a.clientId), startsAt: String(a.startsAt), status: a.status as Appointment["status"],
-      serviceId: s.id, professionalId: p.id, serviceName: s.name, durationMin: s.durationMin, priceCents: s.priceCents, professionalName: p.name }];
+      serviceId: s.id, professionalId: p.id, serviceName: s.name, durationMin: s.durationMin, priceCents: charged ?? s.priceCents, priceSet: charged !== null, professionalName: p.name }];
   }).sort((a, b) => a.startsAt.localeCompare(b.startsAt));
 }
 
@@ -184,6 +187,8 @@ async function handle(db: Db, body: Record<string, unknown>) {
       const service = d.services.find((s) => s.id === body.serviceId);
       const pro = d.professionals.find((p) => p.id === body.professionalId);
       if (!service || !pro || !d.clients.some((c) => c.id === body.clientId)) throw new UserError("Cliente, serviço ou profissional não encontrado.");
+      if (pro.removedAt) throw new UserError(`${pro.name} não faz mais parte da equipe.`);
+      if (service.removedAt) throw new UserError(`${service.name} não é mais oferecido.`);
       const start = Date.parse(String(body.startsAt));
       if (Number.isNaN(start)) throw new UserError("Confira a data e a hora.");
       const end = start + service.durationMin * 60_000;
@@ -191,11 +196,27 @@ async function handle(db: Db, body: Record<string, unknown>) {
         && start < Date.parse(a.startsAt) + a.durationMin * 60_000 && Date.parse(a.startsAt) < end);
       if (conflict) throw new UserError(`${pro.name} já tem um atendimento nesse horário.`);
       return db.collection("appointments").doc(uuid()).set({
-        clientId: body.clientId, serviceId: service.id, professionalId: pro.id, startsAt: new Date(start).toISOString(), status: "agendado", createdAt: now.toISOString(),
+        clientId: body.clientId, serviceId: service.id, professionalId: pro.id, startsAt: new Date(start).toISOString(), status: "agendado",
+        priceCents: typeof body.priceCents === "number" ? body.priceCents : null, createdAt: now.toISOString(),
       });
     }
     case "status_agendamento":
-      return db.collection("appointments").doc(String(body.appointmentId)).update({ status: body.status });
+      return db.collection("appointments").doc(String(body.appointmentId)).update({ status: body.status, ...(typeof body.priceCents === "number" ? { priceCents: body.priceCents } : {}) });
+    case "valor_agendamento":
+      return db.collection("appointments").doc(String(body.appointmentId)).update({ priceCents: Number(body.priceCents) });
+    case "remover_profissional": {
+      const pro = d.professionals.find((p) => p.id === body.professionalId);
+      if (!pro) throw new UserError("Barbeiro não encontrado.");
+      const future = joined(d).filter((a) => a.professionalId === pro.id && (a.status === "agendado" || a.status === "confirmado") && Date.parse(a.startsAt) > now.getTime()).length;
+      if (future) throw new UserError(`${pro.name} ainda tem ${future} horário${future > 1 ? "s" : ""} marcado${future > 1 ? "s" : ""}. Passe para outro barbeiro ou cancele antes de remover.`);
+      return db.collection("professionals").doc(pro.id).update({ removedAt: now.toISOString() });
+    }
+    case "reativar_profissional":
+      return db.collection("professionals").doc(String(body.professionalId)).update({ removedAt: null });
+    case "remover_servico":
+      return db.collection("services").doc(String(body.serviceId)).update({ removedAt: now.toISOString() });
+    case "reativar_servico":
+      return db.collection("services").doc(String(body.serviceId)).update({ removedAt: null });
     case "nova_campanha": {
       const id = uuid();
       const campaign = { name: text(body.name, 80, "nome"), message: text(body.message, 600, "mensagem"), segment: body.segment as Segment };
@@ -207,9 +228,12 @@ async function handle(db: Db, body: Record<string, unknown>) {
     case "enviar_mensagem": {
       if (!d.clients.some((c) => c.id === body.clientId)) throw new UserError("Cliente não encontrado.");
       const id = "manual:" + uuid();
+      const msg = String(body.body ?? "").trim().slice(0, 1000);
+      if (!msg && !body.attachment) throw new UserError("Escreva uma mensagem ou anexe algo.");
       return db.collection("messages").doc(id).set({
         clientId: body.clientId, kind: "manual", dedupeKey: id, appointmentId: null, campaignId: null,
-        body: text(body.body, 600, "mensagem"), channel: "simulado", status: "enviada", sentAt: now.toISOString(), reply: null, replyText: null, repliedAt: null,
+        body: msg, attachment: body.attachment ? JSON.stringify(body.attachment) : null,
+        channel: "simulado", status: "enviada", sentAt: now.toISOString(), reply: null, replyText: null, repliedAt: null,
       });
     }
     case "responder": {
@@ -230,6 +254,20 @@ async function handle(db: Db, body: Record<string, unknown>) {
 const realFetch = window.fetch.bind(window);
 window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = String(input instanceof Request ? input.url : input);
+  if (url.includes("/api/painel/arquivo")) {
+    // Arquivos das conversas: no link de teste ficam no espaço de arquivos da página.
+    const assets = await assetsPromise;
+    const file = init?.body instanceof FormData ? init.body.get("file") : null;
+    if (!assets) return json({ error: "Abra este link logado na sua conta do Claude para enviar arquivos." }, 503);
+    if (!(file instanceof File)) return json({ error: "Nenhum arquivo enviado." }, 400);
+    if (file.size > 20 * 1024 * 1024) return json({ error: "O arquivo passa de 20 MB." }, 413);
+    try {
+      const up = await assets.upload(file);
+      return json({ url: up.url, name: file.name, size: file.size, mime: file.type || up.contentType });
+    } catch {
+      return json({ error: "Esse tipo de arquivo não pode ser enviado aqui." }, 415);
+    }
+  }
   if (!url.includes("/api/painel")) return realFetch(input, init);
   const db = await dbPromise;
   const user = await userPromise;

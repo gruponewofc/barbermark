@@ -1,0 +1,1 @@
+ALTER TABLE `crm_messages` ADD `attachment` text;

@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { FormEvent, ReactNode } from "react";
 import { Effects, Icon, type IconName } from "../effects";
 import { canContact, render, segmentClients, type Appointment as EngineAppointment, type Segment } from "../../lib/crm/engine";
@@ -20,23 +21,29 @@ type Client = {
   id: string; name: string; phone: string; birthday: string | null; consent: boolean; optedOutAt: string | null;
   visits: number; lastVisit: string | null; intervalDays: number | null; returnDueAt: string | null;
 };
-type Service = { id: string; name: string; durationMin: number; priceCents: number };
-type Professional = { id: string; name: string };
+type Service = { id: string; name: string; durationMin: number; priceCents: number; removedAt?: string | null };
+type Professional = { id: string; name: string; removedAt?: string | null };
+const current = <T extends { removedAt?: string | null }>(rows: T[]) => rows.filter((r) => !r.removedAt);
 type Appointment = {
   id: string; clientId: string; startsAt: string; status: string; serviceId: string; professionalId: string;
-  serviceName: string; professionalName: string; durationMin: number; priceCents: number;
+  serviceName: string; professionalName: string; durationMin: number; priceCents: number; priceSet: boolean;
 };
 type Message = {
   id: string; clientId: string; kind: string; body: string; channel: string; sentAt: string;
   reply: string | null; replyText: string | null; repliedAt: string | null; appointmentId: string | null; campaignId: string | null;
+  attachment?: string | null;
 };
+type Attachment =
+  | { type: "image" | "video" | "audio" | "document"; url: string; name: string; size: number; mime: string; duration?: number }
+  | { type: "location"; label: string; lat?: number; lng?: number };
+const parseAttachment = (raw?: string | null): Attachment | null => { if (!raw) return null; try { return JSON.parse(raw) as Attachment; } catch { return null; } };
 type Campaign = { id: string; name: string; segment: string; message: string; sentAt: string | null; recipients: number };
 type Dashboard = {
   shop: { id: string; name: string; timezone: string } | null;
   settings: Settings; clients: Client[]; services: Service[]; professionals: Professional[];
   appointments: Appointment[]; messages: Message[]; campaigns: Campaign[];
 };
-type Act = (payload: Record<string, unknown>, success?: string) => Promise<boolean>;
+type Act = (payload: Record<string, unknown>, success?: string) => Promise<Dashboard | false>;
 type View = "inicio" | "agenda" | "conversas" | "clientes" | "campanhas" | "automacoes" | "cadastros";
 
 const VIEWS: { id: View; label: string; short: string; icon: IconName }[] = [
@@ -77,6 +84,9 @@ const when = (iso: string, now: number) => {
   if (k === shiftDay(today, -1)) return "Ontem";
   return shortDate(iso);
 };
+/** "50" ou "50,00" → centavos. Vazio → null. */
+const toCents = (v: string) => { const t = v.trim().replace(/\./g, "").replace(",", "."); if (!t) return null; const n = Math.round(Number(t) * 100); return Number.isFinite(n) && n >= 0 ? n : NaN; };
+const priceLabel = (cents: number) => (cents > 0 ? money(cents) : "a combinar");
 const money = (cents: number) => (cents / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL", maximumFractionDigits: cents % 100 ? 2 : 0 });
 const phoneView = (p: string) => p.length === 11 ? `(${p.slice(0, 2)}) ${p.slice(2, 7)}-${p.slice(7)}` : p.length === 10 ? `(${p.slice(0, 2)}) ${p.slice(2, 6)}-${p.slice(6)}` : p;
 const initials = (n: string) => n.trim().split(/\s+/).map((w) => w[0]).slice(0, 2).join("").toUpperCase();
@@ -143,7 +153,7 @@ export default function Painel() {
       const fresh = accept(body, manual);
       const auto = fresh > 0 ? ` O CRM enviou ${fresh} mensage${fresh > 1 ? "ns" : "m"}.` : "";
       if (success || auto) say((success ?? "") + auto);
-      return true;
+      return body;
     } finally {
       setBusy(false);
     }
@@ -173,7 +183,7 @@ export default function Painel() {
     </section><Toast toast={toast} /></Shell>;
   }
 
-  const props = { data, busy, act, now, openChat, setView };
+  const props = { data, busy, act, now, openChat, setView, say };
   const replies = data.messages.filter((m) => m.reply && m.repliedAt && now - Date.parse(m.repliedAt) < DAY).length;
 
   return <Shell>
@@ -189,7 +199,7 @@ export default function Painel() {
         <button type="button" className="pn-run" disabled={busy} onClick={() => act({ action: "rodar_crm" }, "CRM verificado.")}><Icon name="bolt" /> Rodar CRM agora</button>
         <p className="pn-sim">Modo de teste: as mensagens aparecem aqui como se fossem pelo WhatsApp.</p>
       </aside>
-      <main className="pn-main" key={view}>
+      <main className={"pn-main" + (view === "conversas" ? " fixed" : "")} key={view}>
         {data.clients.length === 0 && <Empty busy={busy} act={act} />}
         {view === "inicio" && <Inicio {...props} />}
         {view === "agenda" && <Agenda {...props} />}
@@ -204,7 +214,7 @@ export default function Painel() {
   </Shell>;
 }
 
-type Props = { data: Dashboard; busy: boolean; act: Act; now: number; openChat: (id: string) => void; setView: (v: View) => void };
+type Props = { data: Dashboard; busy: boolean; act: Act; now: number; openChat: (id: string) => void; setView: (v: View) => void; say: (text: string, bad?: boolean) => void };
 
 function Shell({ children }: { children: ReactNode }) {
   return <div className="pn"><Effects />{children}</div>;
@@ -225,12 +235,15 @@ function Drawer({ title, onClose, children }: { title: string; onClose: () => vo
     addEventListener("keydown", onKey);
     return () => removeEventListener("keydown", onKey);
   }, [onClose]);
-  return <div className="pn-drawer-bg" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+  // Abre na raiz do painel, acima da barra de navegação.
+  const host = typeof document !== "undefined" ? document.querySelector(".pn") : null;
+  const node = <div className="pn-drawer-bg" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
     <section className="pn-drawer" role="dialog" aria-modal="true" aria-label={title}>
       <header><h2>{title}</h2><button type="button" className="pn-icon-btn" aria-label="Fechar" onClick={onClose}><Icon name="x" size={18} /></button></header>
       {children}
     </section>
   </div>;
+  return host ? createPortal(node, host) : node;
 }
 
 function Empty({ busy, act }: { busy: boolean; act: Act }) {
@@ -252,7 +265,8 @@ function Inicio({ data, now, busy, openChat, setView }: Props) {
   const todays = data.appointments.filter((a) => dayKey(a.startsAt) === today && a.status !== "cancelado");
   const revenue = todays.filter((a) => a.status !== "faltou").reduce((s, a) => s + a.priceCents, 0);
   const done = todays.filter((a) => a.status === "concluido").reduce((s, a) => s + a.priceCents, 0);
-  const capacity = Math.max(1, data.professionals.length) * (DAY_END - DAY_START - 120);
+  const team = current(data.professionals);
+  const capacity = Math.max(1, team.length) * (DAY_END - DAY_START - 120);
   const booked = todays.filter((a) => a.status !== "faltou").reduce((s, a) => s + a.durationMin, 0);
   const occupancy = Math.min(100, Math.round((booked / capacity) * 100));
   const sentToday = data.messages.filter((m) => dayKey(m.sentAt) === today);
@@ -278,7 +292,7 @@ function Inicio({ data, now, busy, openChat, setView }: Props) {
     <div className="pn-kpis">
       <Kpi icon="calendar" label="Atendimentos hoje" value={String(todays.filter((a) => a.status !== "faltou").length)} note={`${todays.filter((a) => a.status === "concluido").length} concluídos`} />
       <Kpi icon="money" label="Faturamento previsto" value={money(revenue)} note={`${money(done)} já no caixa`} />
-      <Kpi icon="clock" label="Ocupação da agenda" value={`${occupancy}%`} note={`${data.professionals.length} barbeiros hoje`} meter={occupancy} />
+      <Kpi icon="clock" label="Ocupação da agenda" value={`${occupancy}%`} note={`${team.length} barbeiros na equipe`} meter={occupancy} />
       <Kpi icon="chat" label="Mensagens do CRM hoje" value={String(sentToday.length)} note={reminders ? `${Math.round((confirmed / reminders) * 100)}% confirmam pelo WhatsApp` : "Nenhum lembrete ainda"} />
     </div>
     <div className="pn-grid2">
@@ -353,14 +367,14 @@ function Agenda({ data, now, act, busy, openChat }: Props) {
   const hours = Array.from({ length: (DAY_END - DAY_START) / 60 }, (_, i) => DAY_START / 60 + i);
   const nowMin = minutesOfDay(new Date(now).toISOString());
   const dayRevenue = list.filter((a) => a.status !== "faltou").reduce((s, a) => s + a.priceCents, 0);
+  // Quem saiu da equipe só aparece nos dias em que atendeu.
+  const cols = data.professionals.filter((p) => !p.removedAt || list.some((a) => a.professionalId === p.id));
   const closeDraft = useCallback(() => setDraft(null), []);
   const closeOpen = useCallback(() => setOpen(null), []);
-  const setStatus = async (a: Appointment, status: string, msg: string) => {
-    if (await act({ action: "status_agendamento", appointmentId: a.id, status }, msg)) setOpen(null);
-  };
 
   function pickSlot(e: React.MouseEvent<HTMLDivElement>, professionalId: string) {
     if ((e.target as HTMLElement).closest(".pn-appt")) return;
+    if (data.professionals.find((p) => p.id === professionalId)?.removedAt) return;
     const r = e.currentTarget.getBoundingClientRect();
     const min = DAY_START + Math.floor(((e.clientY - r.top) / HOUR_PX) * 60 / 15) * 15;
     const t = Math.min(DAY_END - 15, Math.max(DAY_START, min));
@@ -374,7 +388,7 @@ function Agenda({ data, now, act, busy, openChat }: Props) {
         <button type="button" className={"mini" + (day === today ? " on" : "")} onClick={() => setDay(today)}>Hoje</button>
         <button type="button" className="pn-icon-btn" aria-label="Próximo dia" onClick={() => setDay(shiftDay(day, 1))}><Icon name="right" size={18} /></button>
       </div>
-      <button type="button" className="cta" onClick={() => setDraft({ professionalId: data.professionals[0]?.id ?? "", time: "10:00" })}><Icon name="plus" /> Novo horário</button>
+      <button type="button" className="cta" onClick={() => setDraft({ professionalId: current(data.professionals)[0]?.id ?? "", time: "10:00" })}><Icon name="plus" /> Novo horário</button>
     </Head>
     <div className="pn-agenda-sum">
       <span><b>{list.filter((a) => a.status !== "faltou").length}</b> atendimentos</span>
@@ -383,11 +397,11 @@ function Agenda({ data, now, act, busy, openChat }: Props) {
       <span className="pn-hint">Clique num horário livre para marcar</span>
     </div>
     <section className="pn-card pn-agenda glow">
-      <div className="pn-cal" style={{ ["--cols" as string]: data.professionals.length || 1 }}>
-        <div className="pn-cal-head"><span />{data.professionals.map((p) => <b key={p.id}><span className="avatar sm">{initials(p.name)}</span>{p.name}</b>)}</div>
+      <div className="pn-cal" style={{ ["--cols" as string]: cols.length || 1 }}>
+        <div className="pn-cal-head"><span />{cols.map((p) => <b key={p.id}><span className="avatar sm">{initials(p.name)}</span>{p.name}</b>)}</div>
         <div className="pn-cal-body" style={{ height: ((DAY_END - DAY_START) / 60) * HOUR_PX }}>
           <div className="pn-hours">{hours.map((h) => <small key={h} style={{ top: (h * 60 - DAY_START) / 60 * HOUR_PX }}>{String(h).padStart(2, "0")}:00</small>)}</div>
-          {data.professionals.map((p) => <div key={p.id} className="pn-col" onClick={(e) => pickSlot(e, p.id)}>
+          {cols.map((p) => <div key={p.id} className="pn-col" onClick={(e) => pickSlot(e, p.id)}>
             {list.filter((a) => a.professionalId === p.id).map((a) => {
               const top = (minutesOfDay(a.startsAt) - DAY_START) / 60 * HOUR_PX;
               const h = Math.max(26, a.durationMin / 60 * HOUR_PX - 4);
@@ -402,39 +416,60 @@ function Agenda({ data, now, act, busy, openChat }: Props) {
       </div>
     </section>
     {draft && <NewBooking data={data} day={day} draft={draft} busy={busy} act={act} onClose={closeDraft} />}
-    {open && <Drawer title="Atendimento" onClose={closeOpen}>
-      <div className="pn-detail">
-        <div className="pn-detail-top"><span className="avatar">{initials(name(open.clientId))}</span><div><b>{name(open.clientId)}</b><small>{phoneView(data.clients.find((c) => c.id === open.clientId)?.phone ?? "")}</small></div><span className={`tag ${open.status}`}>{STATUS_LABEL[open.status]}</span></div>
-        <dl>
-          <dt>Quando</dt><dd>{longDay(dayKey(open.startsAt))}, {hhmm(open.startsAt)}</dd>
-          <dt>Serviço</dt><dd>{open.serviceName} · {open.durationMin} min</dd>
-          <dt>Barbeiro</dt><dd>{open.professionalName}</dd>
-          <dt>Valor</dt><dd>{money(open.priceCents)}</dd>
-        </dl>
-        <div className="pn-actions">
-          {open.status === "agendado" && <button type="button" className="cta" disabled={busy} onClick={() => setStatus(open, "confirmado", "Horário confirmado.")}>Confirmar</button>}
-          {active(open) && <button type="button" className="cta" disabled={busy} onClick={() => setStatus(open, "concluido", "Atendimento concluído.")}>Concluir atendimento</button>}
-          {active(open) && <button type="button" className="mini" disabled={busy} onClick={() => setStatus(open, "faltou", "Marcado como falta.")}>Cliente faltou</button>}
-          {active(open) && <button type="button" className="mini danger" disabled={busy} onClick={() => setStatus(open, "cancelado", "Horário cancelado.")}>Cancelar horário</button>}
-          <button type="button" className="mini" onClick={() => openChat(open.clientId)}><Icon name="chat" /> Abrir conversa</button>
-        </div>
-      </div>
-    </Drawer>}
+    {open && <AppointmentDrawer appt={open} client={data.clients.find((c) => c.id === open.clientId)} busy={busy} act={act} openChat={openChat} onClose={closeOpen} />}
   </>;
 }
 
+function AppointmentDrawer({ appt, client, busy, act, openChat, onClose }: { appt: Appointment; client?: Client; busy: boolean; act: Act; openChat: (id: string) => void; onClose: () => void }) {
+  const [value, setValue] = useState(appt.priceCents > 0 ? (appt.priceCents / 100).toFixed(2).replace(".", ",") : "");
+  const cents = toCents(value);
+  const bad = Number.isNaN(cents);
+  const run = async (payload: Record<string, unknown>, msg: string) => { if (await act(payload, msg)) onClose(); };
+  const name = client?.name ?? "Cliente";
+  return <Drawer title="Atendimento" onClose={onClose}>
+    <div className="pn-detail">
+      <div className="pn-detail-top"><span className="avatar">{initials(name)}</span><div><b>{name}</b><small>{phoneView(client?.phone ?? "")}</small></div><span className={`tag ${appt.status}`}>{STATUS_LABEL[appt.status]}</span></div>
+      <dl>
+        <dt>Quando</dt><dd>{longDay(dayKey(appt.startsAt))}, {hhmm(appt.startsAt)}</dd>
+        <dt>Serviço</dt><dd>{appt.serviceName} · {appt.durationMin} min</dd>
+        <dt>Barbeiro</dt><dd>{appt.professionalName}</dd>
+      </dl>
+      <div className="pn-value">
+        <label htmlFor="ap-value">Valor do atendimento</label>
+        <div className="pn-money"><span>R$</span><input id="ap-value" inputMode="decimal" placeholder="a combinar" value={value} onChange={(e) => setValue(e.target.value)} /></div>
+        <small>{bad ? "Digite só números, por exemplo 45 ou 45,50." : appt.priceSet ? "Valor definido por quem atendeu." : "Sugestão do serviço. Quem atende pode mudar."}</small>
+        {cents !== null && !bad && cents !== appt.priceCents && <button type="button" className="mini" disabled={busy} onClick={() => run({ action: "valor_agendamento", appointmentId: appt.id, priceCents: cents }, "Valor atualizado.")}>Salvar valor</button>}
+      </div>
+      <div className="pn-actions">
+        {appt.status === "agendado" && <button type="button" className="cta" disabled={busy} onClick={() => run({ action: "status_agendamento", appointmentId: appt.id, status: "confirmado" }, "Horário confirmado.")}>Confirmar</button>}
+        {active(appt) && <button type="button" className="cta" disabled={busy || bad || cents === null} title={cents === null ? "Digite o valor cobrado" : undefined}
+          onClick={() => run({ action: "status_agendamento", appointmentId: appt.id, status: "concluido", priceCents: cents ?? undefined }, `Atendimento concluído: ${money(cents ?? 0)} no caixa.`)}>
+          Concluir e cobrar {cents !== null && !bad ? money(cents) : ""}</button>}
+        {active(appt) && <button type="button" className="mini" disabled={busy} onClick={() => run({ action: "status_agendamento", appointmentId: appt.id, status: "faltou" }, "Marcado como falta.")}>Cliente faltou</button>}
+        {active(appt) && <button type="button" className="mini danger" disabled={busy} onClick={() => run({ action: "status_agendamento", appointmentId: appt.id, status: "cancelado" }, "Horário cancelado.")}>Cancelar horário</button>}
+        <button type="button" className="mini" onClick={() => openChat(appt.clientId)}><Icon name="chat" /> Abrir conversa</button>
+      </div>
+    </div>
+  </Drawer>;
+}
+
 function NewBooking({ data, day, draft, busy, act, onClose }: { data: Dashboard; day: string; draft: { professionalId: string; time: string }; busy: boolean; act: Act; onClose: () => void }) {
-  const ready = data.clients.length && data.services.length && data.professionals.length;
+  const services = current(data.services);
+  const team = current(data.professionals);
+  const ready = data.clients.length && services.length && team.length;
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const startsAt = new Date(`${field(e, "date")}T${field(e, "time")}:00${OFFSET}`).toISOString();
-    if (await act({ action: "novo_agendamento", clientId: field(e, "clientId"), serviceId: field(e, "serviceId"), professionalId: field(e, "professionalId"), startsAt }, "Horário marcado.")) onClose();
+    const priceCents = toCents(field(e, "price"));
+    if (Number.isNaN(priceCents)) return;
+    if (await act({ action: "novo_agendamento", clientId: field(e, "clientId"), serviceId: field(e, "serviceId"), professionalId: field(e, "professionalId"), startsAt, priceCents }, "Horário marcado.")) onClose();
   }
   return <Drawer title="Novo horário" onClose={onClose}>
     {!ready ? <p className="pn-muted">Cadastre ao menos um cliente, um serviço e um barbeiro.</p> : <form className="pn-form" onSubmit={submit}>
       <label>Cliente<select id="nb-client" name="clientId" required>{[...data.clients].sort((a, b) => a.name.localeCompare(b.name, "pt-BR")).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
-      <label>Serviço<select id="nb-service" name="serviceId" required>{data.services.map((s) => <option key={s.id} value={s.id}>{s.name} · {s.durationMin} min · {money(s.priceCents)}</option>)}</select></label>
-      <label>Barbeiro<select id="nb-pro" name="professionalId" defaultValue={draft.professionalId} required>{data.professionals.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
+      <label>Serviço<select id="nb-service" name="serviceId" required>{services.map((s) => <option key={s.id} value={s.id}>{s.name} · {s.durationMin} min · {priceLabel(s.priceCents)}</option>)}</select></label>
+      <label>Valor combinado (opcional)<div className="pn-money"><span>R$</span><input id="nb-price" name="price" inputMode="decimal" placeholder="usa o preço do serviço" pattern="[0-9.]*([,][0-9]{1,2})?" /></div></label>
+      <label>Barbeiro<select id="nb-pro" name="professionalId" defaultValue={draft.professionalId} required>{team.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
       <div className="pn-pair">
         <label>Dia<input id="nb-date" type="date" name="date" defaultValue={day} required /></label>
         <label>Hora<input id="nb-time" type="time" name="time" step={300} defaultValue={draft.time} required /></label>
@@ -463,7 +498,7 @@ function threads(data: Dashboard): Thread[] {
   }).sort((a, b) => b.at.localeCompare(a.at));
 }
 
-function Conversas({ data, now, act, busy, chatWith, setChatWith }: Props & { chatWith: string | null; setChatWith: (id: string | null) => void }) {
+function Conversas({ data, now, act, busy, say, chatWith, setChatWith }: Props & { chatWith: string | null; setChatWith: (id: string | null) => void }) {
   const all = threads(data);
   const [query, setQuery] = useState("");
   const [mobileChat, setMobileChat] = useState(Boolean(chatWith));
@@ -475,22 +510,35 @@ function Conversas({ data, now, act, busy, chatWith, setChatWith }: Props & { ch
   // Cliente sem conversa ainda (aberto pela agenda ou pela lista de clientes)
   const list: Thread[] = client && !thread ? [{ client, at: new Date(now).toISOString(), preview: "Nova conversa", kind: "manual", messages: [] }, ...shown] : shown;
   const pending = thread?.messages.filter((m) => !m.reply).slice(-1)[0];
+  const [adding, setAdding] = useState(false);
+  const closeAdding = useCallback(() => setAdding(false), []);
+
+  async function addContact(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const form = e.currentTarget;
+    const phone = field(e, "phone").replace(/\D/g, "");
+    const res = await act({ action: "novo_cliente", name: field(e, "name"), phone, birthday: field(e, "birthday"), consent: new FormData(form).get("consent") === "on" }, "Contato adicionado.");
+    if (!res) return;
+    const created = res.clients.find((c) => c.phone === phone);
+    setAdding(false);
+    if (created) { setChatWith(created.id); setMobileChat(true); }
+  }
 
   useEffect(() => { body.current?.scrollTo({ top: body.current.scrollHeight, behavior: "smooth" }); }, [current, data.messages.length]);
 
-  async function send(e: FormEvent<HTMLFormElement>) {
-    e.preventDefault();
-    const form = e.currentTarget;
-    const text = field(e, "body");
-    if (!text || !client) return;
-    if (await act({ action: "enviar_mensagem", clientId: client.id, body: text })) form.reset();
-  }
+  const [file, setFile] = useState<File | null>(null);
+  const [dragging, setDragging] = useState(false);
 
   return <>
-    <Head eyebrow="WhatsApp" title="Conversas" />
+    <Head eyebrow="WhatsApp" title="Conversas">
+      <button type="button" className="cta" onClick={() => setAdding(true)}><Icon name="plus" /> Novo contato</button>
+    </Head>
     <section className={"pn-card pn-inbox glow" + (mobileChat ? " show-chat" : "")}>
       <aside className="pn-threads">
-        <label className="pn-search"><Icon name="search" /><input id="chat-search" placeholder="Buscar cliente" value={query} onChange={(e) => setQuery(e.target.value)} /></label>
+        <div className="pn-threads-top">
+          <label className="pn-search"><Icon name="search" /><input id="chat-search" placeholder="Buscar cliente" value={query} onChange={(e) => setQuery(e.target.value)} /></label>
+          <button type="button" className="pn-icon-btn" aria-label="Novo contato" title="Novo contato" onClick={() => setAdding(true)}><Icon name="plus" size={18} /></button>
+        </div>
         <ul>
           {list.map((t) => <li key={t.client.id}><button type="button" className={t.client.id === current ? "on" : ""} onClick={() => { setChatWith(t.client.id); setMobileChat(true); }}>
             <span className="avatar">{initials(t.client.name)}</span>
@@ -500,7 +548,11 @@ function Conversas({ data, now, act, busy, chatWith, setChatWith }: Props & { ch
           {!list.length && <li className="pn-muted pad">Nenhuma conversa ainda.</li>}
         </ul>
       </aside>
-      <div className="pn-chat">
+      <div className={"pn-chat" + (dragging ? " dragging" : "")}
+        onDragOver={(e) => { if (client && e.dataTransfer.types.includes("Files")) { e.preventDefault(); setDragging(true); } }}
+        onDragLeave={(e) => { if (e.currentTarget === e.target) setDragging(false); }}
+        onDrop={(e) => { e.preventDefault(); setDragging(false); const f = e.dataTransfer.files[0]; if (f && client) setFile(f); }}>
+        {dragging && <div className="pn-drop"><Icon name="plus" size={28} /> Solte para anexar</div>}
         {client ? <>
           <div className="pn-chat-top">
             <button type="button" className="pn-icon-btn pn-back" aria-label="Voltar para conversas" onClick={() => setMobileChat(false)}><Icon name="left" size={18} /></button>
@@ -509,7 +561,7 @@ function Conversas({ data, now, act, busy, chatWith, setChatWith }: Props & { ch
           </div>
           <div className="pn-chat-body" ref={body}>
             {thread?.messages.map((m) => <div key={m.id} className="pn-msgs">
-              <p className="msg crm"><span className="pn-msg-tag">{KIND_LABEL[m.kind]}</span>{m.body}<time>{when(m.sentAt, now)}{dayKey(m.sentAt) !== dayKey(now) ? ` ${hhmm(m.sentAt)}` : ""} ✓✓</time></p>
+              <p className={"msg crm" + (m.attachment ? " media" : "")}>{m.kind !== "manual" && <span className="pn-msg-tag">{KIND_LABEL[m.kind]}</span>}<AttachmentView a={parseAttachment(m.attachment)} />{m.body}<time>{when(m.sentAt, now)}{dayKey(m.sentAt) !== dayKey(now) ? ` ${hhmm(m.sentAt)}` : ""} ✓✓</time></p>
               {m.reply && <p className="msg cliente">{m.replyText || REPLY_DEFAULT[m.reply]}<time>{m.repliedAt ? hhmm(m.repliedAt) : ""}</time></p>}
               {m.reply === "confirmar" && m.appointmentId && <p className="msg agenda"><Icon name="calendar" /> Horário confirmado na agenda</p>}
               {m.reply === "cancelar" && m.appointmentId && <p className="msg agenda off"><Icon name="x" /> Horário cancelado e liberado na agenda</p>}
@@ -523,14 +575,206 @@ function Conversas({ data, now, act, busy, chatWith, setChatWith }: Props & { ch
             {pending.appointmentId && <button type="button" className="mini" disabled={busy} onClick={() => act({ action: "responder", messageId: pending.id, reply: "cancelar" }, "Cliente cancelou. Horário liberado.")}>“Não vou”</button>}
             <button type="button" className="mini" disabled={busy} onClick={() => act({ action: "responder", messageId: pending.id, reply: "parar" }, "Cliente saiu da lista.")}>“Parar”</button>
           </div>}
-          <form className="pn-compose" onSubmit={send}>
-            <input id="chat-body" name="body" maxLength={600} placeholder={`Mensagem para ${firstName(client.name)}`} autoComplete="off" />
-            <button className="pn-send" aria-label="Enviar" disabled={busy}><Icon name="send" size={18} /></button>
-          </form>
-        </> : <p className="pn-muted center pad">Escolha uma conversa.</p>}
+          <Composer key={client.id} client={client} busy={busy} act={act} say={say} file={file} setFile={setFile} />
+        </> : <p className="pn-muted center pad">Escolha uma conversa ou adicione um contato.</p>}
       </div>
     </section>
+    {adding && <Drawer title="Novo contato" onClose={closeAdding}>
+      <form className="pn-form" onSubmit={addContact}>
+        <label>Nome<input id="ct-name" name="name" required maxLength={120} autoFocus /></label>
+        <label>WhatsApp com DDD<input id="ct-phone" name="phone" required inputMode="tel" placeholder="(11) 99999-9999" /></label>
+        <label>Data de nascimento (opcional)<input id="ct-birthday" type="date" name="birthday" /></label>
+        <label className="pn-check"><input id="ct-consent" type="checkbox" name="consent" defaultChecked /> O cliente autorizou receber mensagens da barbearia pelo WhatsApp</label>
+        <p className="pn-muted small">O contato vira cliente da barbearia e a conversa abre em seguida.</p>
+        <button className="cta" disabled={busy}>Adicionar e abrir conversa</button>
+      </form>
+    </Drawer>}
   </>;
+}
+
+const fileSize = (n: number) => n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1024 / 1024).toFixed(1).replace(".", ",")} MB`;
+const clock = (sec: number) => `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, "0")}`;
+const mapUrl = (a: { label: string; lat?: number; lng?: number }) =>
+  `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(a.lat !== undefined && a.lng !== undefined ? `${a.lat},${a.lng}` : a.label)}`;
+const kindOf = (mime: string): "image" | "video" | "audio" | "document" =>
+  mime.startsWith("image/") ? "image" : mime.startsWith("video/") ? "video" : mime.startsWith("audio/") ? "audio" : "document";
+const EMOJIS = "😀 😂 😍 😎 🤝 👍 👊 🙏 👏 🔥 💈 ✂️ 💇‍♂️ 🧔 🪒 💯 ✅ ❤️ 🎉 🎂 🎁 📅 ⏰ 📍 💰 💳 😉 🙌 🤙 😅 🤔 😴".split(" ");
+
+function AttachmentView({ a }: { a: Attachment | null }) {
+  if (!a) return null;
+  if (a.type === "location") {
+    return <a className="pn-att loc" href={mapUrl(a)} target="_blank" rel="noopener noreferrer">
+      <span className="pn-att-map"><Icon name="pin" size={22} /></span>
+      <span><b>{a.label}</b><small>Abrir no mapa</small></span>
+    </a>;
+  }
+  if (a.type === "image") return <a className="pn-att img" href={a.url} target="_blank" rel="noopener noreferrer"><img src={a.url} alt={a.name} loading="lazy" /></a>;
+  if (a.type === "video") return <video className="pn-att vid" src={a.url} controls preload="metadata" />;
+  if (a.type === "audio") return <span className="pn-att aud"><Icon name="mic" size={18} /><audio src={a.url} controls preload="metadata" />{a.duration ? <small>{clock(a.duration)}</small> : null}</span>;
+  return <a className="pn-att doc" href={a.url} target="_blank" rel="noopener noreferrer"><span className="pn-att-icon"><Icon name="file" size={20} /></span><span><b>{a.name}</b><small>{fileSize(a.size)} · abrir</small></span></a>;
+}
+
+async function upload(file: File) {
+  const form = new FormData();
+  form.append("file", file, file.name);
+  const res = await fetch("/api/painel/arquivo", { method: "POST", body: form });
+  const body = await res.json().catch(() => null) as { url?: string; name?: string; size?: number; mime?: string; error?: string } | null;
+  if (!res.ok || !body?.url) throw new Error(body?.error ?? "Não foi possível enviar o arquivo.");
+  return { url: body.url, name: body.name ?? file.name, size: body.size ?? file.size, mime: body.mime ?? file.type };
+}
+
+function Composer({ client, busy, act, say, file, setFile }: { client: Client; busy: boolean; act: Act; say: (t: string, bad?: boolean) => void; file: File | null; setFile: (f: File | null) => void }) {
+  const [text, setText] = useState("");
+  const [menu, setMenu] = useState<"emoji" | "attach" | null>(null);
+  const [sending, setSending] = useState(false);
+  const [rec, setRec] = useState<{ started: number; secs: number } | null>(null);
+  const [locating, setLocating] = useState(false);
+  const recorder = useRef<MediaRecorder | null>(null);
+  const chunks = useRef<Blob[]>([]);
+  const discard = useRef(false);
+  const ticker = useRef<ReturnType<typeof setInterval> | undefined>(undefined);
+  const box = useRef<HTMLTextAreaElement>(null);
+  const mediaPick = useRef<HTMLInputElement>(null);
+  const docPick = useRef<HTMLInputElement>(null);
+  const audioPick = useRef<HTMLInputElement>(null);
+  const cameraPick = useRef<HTMLInputElement>(null);
+  const preview = useMemo(() => (file && file.type.startsWith("image/") ? URL.createObjectURL(file) : null), [file]);
+  useEffect(() => () => { if (preview) URL.revokeObjectURL(preview); }, [preview]);
+  useEffect(() => () => { clearInterval(ticker.current); recorder.current?.stream.getTracks().forEach((t) => t.stop()); }, []);
+  const working = busy || sending;
+
+  async function send(attachment?: Attachment) {
+    const body = text.trim();
+    if (working || (!body && !file && !attachment)) return;
+    setSending(true);
+    try {
+      let att = attachment;
+      if (!att && file) {
+        const up = await upload(file);
+        att = { type: kindOf(up.mime || file.type), ...up };
+      }
+      if (await act({ action: "enviar_mensagem", clientId: client.id, body, attachment: att })) {
+        setText(""); setFile(null);
+        if (box.current) box.current.style.height = "";
+      }
+    } catch (e) {
+      say(e instanceof Error ? e.message : "Não foi possível enviar.", true);
+    } finally {
+      setSending(false);
+    }
+  }
+
+  async function startRecording() {
+    setMenu(null);
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+      say("Este navegador não grava áudio. Use o botão de anexo para mandar um arquivo de áudio.", true);
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const r = new MediaRecorder(stream);
+      chunks.current = []; discard.current = false;
+      r.ondataavailable = (e) => { if (e.data.size) chunks.current.push(e.data); };
+      r.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        clearInterval(ticker.current);
+        const secs = rec ? rec.secs : 0;
+        setRec(null);
+        if (discard.current || !chunks.current.length) return;
+        const type = r.mimeType || "audio/webm";
+        const ext = type.includes("ogg") ? "ogg" : type.includes("mp4") ? "m4a" : "webm";
+        const f = new File(chunks.current, `audio-${Date.now()}.${ext}`, { type });
+        setSending(true);
+        try {
+          const up = await upload(f);
+          await act({ action: "enviar_mensagem", clientId: client.id, body: "", attachment: { type: "audio", ...up, duration: Math.max(1, Math.round(secs)) } });
+        } catch (e) {
+          say(e instanceof Error ? e.message : "Não foi possível enviar o áudio.", true);
+        } finally {
+          setSending(false);
+        }
+      };
+      recorder.current = r;
+      r.start();
+      const started = Date.now();
+      setRec({ started, secs: 0 });
+      ticker.current = setInterval(() => setRec((v) => (v ? { ...v, secs: (Date.now() - v.started) / 1000 } : v)), 250);
+    } catch {
+      say("O microfone não foi liberado. Permita o microfone no navegador ou anexe um arquivo de áudio.", true);
+    }
+  }
+  const stopRecording = (cancel: boolean) => { discard.current = cancel; recorder.current?.stop(); };
+
+  function shareLocation() {
+    setMenu(null);
+    let saved = "";
+    try { saved = localStorage.getItem("barbermark.endereco") ?? ""; } catch { /* sem armazenamento */ }
+    setLocating(true);
+    setAddress(saved);
+  }
+  const [address, setAddress] = useState("");
+  async function sendAddress(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const label = address.trim();
+    if (!label) return;
+    try { localStorage.setItem("barbermark.endereco", label); } catch { /* sem armazenamento */ }
+    setLocating(false);
+    await send({ type: "location", label });
+  }
+  function useMyLocation() {
+    if (!navigator.geolocation) { say("Este navegador não informa a localização. Digite o endereço.", true); return; }
+    navigator.geolocation.getCurrentPosition(
+      (p) => { setLocating(false); send({ type: "location", label: "Localização atual", lat: Number(p.coords.latitude.toFixed(6)), lng: Number(p.coords.longitude.toFixed(6)) }); },
+      () => say("A localização não foi liberada. Digite o endereço.", true),
+      { enableHighAccuracy: true, timeout: 10_000 },
+    );
+  }
+
+  const pick = (e: React.ChangeEvent<HTMLInputElement>) => { const f = e.target.files?.[0]; if (f) setFile(f); e.target.value = ""; setMenu(null); box.current?.focus(); };
+  const canSend = Boolean(text.trim() || file);
+
+  return <div className="pn-composer">
+    {file && <div className="pn-pending">
+      {preview ? <img src={preview} alt="" /> : <span className="pn-att-icon"><Icon name={kindOf(file.type) === "audio" ? "mic" : "file"} size={20} /></span>}
+      <div><b>{file.name}</b><small>{fileSize(file.size)} · escreva uma legenda se quiser e envie</small></div>
+      <button type="button" className="pn-icon-btn sm" aria-label="Tirar anexo" onClick={() => setFile(null)}><Icon name="x" /></button>
+    </div>}
+    {menu === "emoji" && <div className="pn-pop emoji" role="menu">{EMOJIS.map((em) => <button key={em} type="button" onClick={() => { setText((t) => t + em); box.current?.focus(); }}>{em}</button>)}</div>}
+    {menu === "attach" && <div className="pn-pop attach" role="menu">
+      <button type="button" onClick={() => mediaPick.current?.click()}><span className="c1"><Icon name="image" size={18} /></span>Fotos e vídeos</button>
+      <button type="button" onClick={() => cameraPick.current?.click()}><span className="c2"><Icon name="camera" size={18} /></span>Câmera</button>
+      <button type="button" onClick={() => docPick.current?.click()}><span className="c3"><Icon name="file" size={18} /></span>Documento</button>
+      <button type="button" onClick={() => audioPick.current?.click()}><span className="c4"><Icon name="mic" size={18} /></span>Áudio</button>
+      <button type="button" onClick={shareLocation}><span className="c5"><Icon name="pin" size={18} /></span>Localização</button>
+    </div>}
+    <input ref={mediaPick} type="file" accept="image/*,video/*" hidden onChange={pick} />
+    <input ref={cameraPick} type="file" accept="image/*" capture="environment" hidden onChange={pick} />
+    <input ref={docPick} type="file" hidden onChange={pick} />
+    <input ref={audioPick} type="file" accept="audio/*" hidden onChange={pick} />
+    {locating && <form className="pn-locate" onSubmit={sendAddress}>
+      <Icon name="pin" size={18} />
+      <input id="loc-address" autoFocus value={address} onChange={(e) => setAddress(e.target.value)} placeholder="Endereço da barbearia (fica salvo)" maxLength={300} />
+      <button type="button" className="mini" onClick={useMyLocation}>Usar minha localização</button>
+      <button className="mini on" disabled={!address.trim() || working}>Enviar</button>
+      <button type="button" className="pn-icon-btn sm" aria-label="Fechar" onClick={() => setLocating(false)}><Icon name="x" /></button>
+    </form>}
+    {rec ? <div className="pn-compose recording">
+      <button type="button" className="pn-icon-btn" aria-label="Cancelar gravação" onClick={() => stopRecording(true)}><Icon name="x" size={18} /></button>
+      <span className="pn-rec"><i /> Gravando {clock(rec.secs)}</span>
+      <span className="pn-wave" aria-hidden="true">{Array.from({ length: 18 }, (_, i) => <i key={i} style={{ animationDelay: `${i * 70}ms` }} />)}</span>
+      <button type="button" className="pn-send" aria-label="Enviar áudio" onClick={() => stopRecording(false)}><Icon name="send" size={18} /></button>
+    </div> : <form className="pn-compose" onSubmit={(e) => { e.preventDefault(); send(); }}>
+      <button type="button" className={"pn-tool" + (menu === "emoji" ? " on" : "")} aria-label="Emojis" onClick={() => setMenu(menu === "emoji" ? null : "emoji")}><Icon name="smile" size={20} /></button>
+      <button type="button" className={"pn-tool" + (menu === "attach" ? " on" : "")} aria-label="Anexar" onClick={() => setMenu(menu === "attach" ? null : "attach")}><Icon name="clip" size={20} /></button>
+      <textarea ref={box} id="chat-body" rows={1} maxLength={1000} value={text} placeholder="Mensagem"
+        onChange={(e) => { setText(e.target.value); e.target.style.height = "auto"; e.target.style.height = `${Math.min(140, e.target.scrollHeight)}px`; }}
+        onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); } }}
+        onPaste={(e) => { const f = e.clipboardData.files[0]; if (f) { e.preventDefault(); setFile(f); } }} />
+      {canSend || working
+        ? <button className="pn-send" aria-label="Enviar" disabled={working}>{working ? <span className="pn-spin" /> : <Icon name="send" size={18} />}</button>
+        : <button type="button" className="pn-send" aria-label="Gravar áudio" onClick={startRecording}><Icon name="mic" size={20} /></button>}
+    </form>}
+  </div>;
 }
 
 // ---------------------------------------------------------------------------
@@ -692,31 +936,51 @@ function Rule({ n, trigger, title, on, toggle, sent, preview, children }: { n: s
 // Serviços e equipe
 // ---------------------------------------------------------------------------
 function Cadastros({ data, busy, act }: Props) {
+  const services = current(data.services);
+  const team = current(data.professionals);
+  const oldServices = data.services.filter((x) => x.removedAt);
+  const oldTeam = data.professionals.filter((x) => x.removedAt);
+  const [confirm, setConfirm] = useState<string | null>(null);
   return <>
     <Head eyebrow="Cadastros" title="Serviços e equipe" />
     <div className="pn-grid2">
       <section className="pn-card glow">
-        <div className="pn-card-head"><div><small>{data.services.length} serviços</small><strong>Serviços</strong></div></div>
-        <ul className="pn-services">{data.services.map((s) => <li key={s.id}><span className="pn-kpi-icon"><Icon name="scissors" /></span><div><b>{s.name}</b><small>{s.durationMin} min</small></div><strong>{money(s.priceCents)}</strong></li>)}</ul>
+        <div className="pn-card-head"><div><small>{services.length} serviços</small><strong>Serviços</strong></div></div>
+        <ul className="pn-services">{services.map((s) => <li key={s.id}><span className="pn-kpi-icon"><Icon name="scissors" /></span><div><b>{s.name}</b><small>{s.durationMin} min · {priceLabel(s.priceCents)}</small></div>
+          {confirm === s.id
+            ? <span className="pn-actions"><button type="button" className="mini danger" disabled={busy} onClick={async () => { if (await act({ action: "remover_servico", serviceId: s.id }, `${s.name} removido.`)) setConfirm(null); }}>Remover</button><button type="button" className="mini" onClick={() => setConfirm(null)}>Não</button></span>
+            : <button type="button" className="pn-icon-btn sm" aria-label={`Remover ${s.name}`} title="Remover serviço" onClick={() => setConfirm(s.id)}><Icon name="x" /></button>}
+        </li>)}</ul>
+        {oldServices.length > 0 && <details className="pn-old"><summary>{oldServices.length} fora do cardápio</summary>
+          <ul className="pn-services">{oldServices.map((s) => <li key={s.id}><div><b>{s.name}</b><small>Não aparece mais nas marcações</small></div><button type="button" className="mini" disabled={busy} onClick={() => act({ action: "reativar_servico", serviceId: s.id }, `${s.name} voltou ao cardápio.`)}>Reativar</button></li>)}</ul>
+        </details>}
         <form className="pn-form pn-inline-form" onSubmit={async (e) => {
           e.preventDefault(); const form = e.currentTarget;
-          const price = Math.round(Number(field(e, "price").replace(",", ".")) * 100);
-          if (await act({ action: "novo_servico", name: field(e, "name"), durationMin: Number(field(e, "duration")), priceCents: price }, "Serviço cadastrado.")) form.reset();
+          const price = toCents(field(e, "price"));
+          if (Number.isNaN(price)) return;
+          if (await act({ action: "novo_servico", name: field(e, "name"), durationMin: Number(field(e, "duration")), priceCents: price ?? 0 }, "Serviço cadastrado.")) form.reset();
         }}>
           <label>Novo serviço<input id="sv-name" name="name" required maxLength={80} placeholder="Ex.: Selagem, nevou, sobrancelha" /></label>
           <div className="pn-pair">
             <label>Duração (min)<input id="sv-duration" name="duration" type="number" min={5} max={480} defaultValue={30} required /></label>
-            <label>Preço (R$)<input id="sv-price" name="price" inputMode="decimal" required placeholder="50,00" pattern="\d+([,.]\d{1,2})?" /></label>
+            <label>Preço sugerido (opcional)<input id="sv-price" name="price" inputMode="decimal" placeholder="a combinar" pattern="[0-9.]*([,][0-9]{1,2})?" /></label>
           </div>
           <button className="cta" disabled={busy}><Icon name="plus" /> Adicionar serviço</button>
         </form>
       </section>
       <section className="pn-card glow">
-        <div className="pn-card-head"><div><small>{data.professionals.length} barbeiros</small><strong>Equipe</strong></div></div>
-        <ul className="pn-services">{data.professionals.map((p) => {
+        <div className="pn-card-head"><div><small>{team.length} barbeiros</small><strong>Equipe</strong></div></div>
+        <ul className="pn-services">{team.map((p) => {
           const done = data.appointments.filter((a) => a.professionalId === p.id && a.status === "concluido").length;
-          return <li key={p.id}><span className="avatar sm">{initials(p.name)}</span><div><b>{p.name}</b><small>{done} atendimentos concluídos</small></div></li>;
+          return <li key={p.id}><span className="avatar sm">{initials(p.name)}</span><div><b>{p.name}</b><small>{done} atendimentos concluídos</small></div>
+            {confirm === p.id
+              ? <span className="pn-actions"><button type="button" className="mini danger" disabled={busy} onClick={async () => { if (await act({ action: "remover_profissional", professionalId: p.id }, `${p.name} saiu da equipe. O histórico continua.`)) setConfirm(null); }}>Remover</button><button type="button" className="mini" onClick={() => setConfirm(null)}>Não</button></span>
+              : <button type="button" className="pn-icon-btn sm" aria-label={`Remover ${p.name} da equipe`} title="Remover da equipe" onClick={() => setConfirm(p.id)}><Icon name="x" /></button>}
+          </li>;
         })}</ul>
+        {oldTeam.length > 0 && <details className="pn-old"><summary>{oldTeam.length} ex-integrante{oldTeam.length > 1 ? "s" : ""}</summary>
+          <ul className="pn-services">{oldTeam.map((p) => <li key={p.id}><span className="avatar sm">{initials(p.name)}</span><div><b>{p.name}</b><small>Histórico mantido</small></div><button type="button" className="mini" disabled={busy} onClick={() => act({ action: "reativar_profissional", professionalId: p.id }, `${p.name} voltou para a equipe.`)}>Reativar</button></li>)}</ul>
+        </details>}
         <form className="pn-form pn-inline-form" onSubmit={async (e) => {
           e.preventDefault(); const form = e.currentTarget;
           if (await act({ action: "novo_profissional", name: field(e, "name") }, "Barbeiro cadastrado.")) form.reset();

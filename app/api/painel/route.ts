@@ -1,6 +1,6 @@
 // API do painel da barbearia. Exige login (cabeçalhos de usuário da hospedagem)
 // e só lê ou altera dados da barbearia do próprio usuário.
-import { and, eq } from "drizzle-orm";
+import { and, eq, gt, inArray } from "drizzle-orm";
 import { z } from "zod";
 import { getDb } from "../../../db";
 import { appointments, clients, crmSettings, professionals, services } from "../../../db/schema";
@@ -27,20 +27,32 @@ const actions = z.discriminatedUnion("action", [
   z.object({ action: z.literal("autorizacao_cliente"), clientId: z.string().uuid(), consent: z.boolean() }),
   z.object({ action: z.literal("novo_servico"), name: text(80), durationMin: z.number().int().min(5).max(480), priceCents: z.number().int().min(0).max(10_000_000) }),
   z.object({ action: z.literal("novo_profissional"), name: text(80) }),
+  z.object({ action: z.enum(["remover_profissional", "reativar_profissional"]), professionalId: z.string().uuid() }),
+  z.object({ action: z.enum(["remover_servico", "reativar_servico"]), serviceId: z.string().uuid() }),
   z.object({
     action: z.literal("novo_agendamento"), clientId: z.string().uuid(), serviceId: z.string().uuid(),
     professionalId: z.string().uuid(), startsAt: z.string().datetime(),
+    priceCents: z.number().int().min(0).max(10_000_000).nullable().optional(),
   }),
   z.object({
     action: z.literal("status_agendamento"), appointmentId: z.string().uuid(),
     status: z.enum(["agendado", "confirmado", "concluido", "cancelado", "faltou"]),
+    priceCents: z.number().int().min(0).max(10_000_000).optional(),
   }),
+  z.object({ action: z.literal("valor_agendamento"), appointmentId: z.string().uuid(), priceCents: z.number().int().min(0).max(10_000_000) }),
   z.object({
     action: z.literal("nova_campanha"), name: text(80), message: text(600),
     segment: z.enum(["todos", "inativos", "frequentes", "aniversariantes_mes"]),
   }),
   z.object({ action: z.literal("responder"), messageId: z.string().uuid(), reply: z.enum(["confirmar", "cancelar", "parar"]) }),
-  z.object({ action: z.literal("enviar_mensagem"), clientId: z.string().uuid(), body: text(600) }),
+  z.object({
+    action: z.literal("enviar_mensagem"), clientId: z.string().uuid(), body: z.string().trim().max(1000).default(""),
+    attachment: z.discriminatedUnion("type", [
+      z.object({ type: z.enum(["image", "video", "audio", "document"]), url: z.string().startsWith("/api/painel/arquivo?k=").max(600),
+        name: z.string().max(200), size: z.number().int().min(0), mime: z.string().max(120), duration: z.number().min(0).max(3600).optional() }),
+      z.object({ type: z.literal("location"), label: z.string().trim().min(1).max(300), lat: z.number().min(-90).max(90).optional(), lng: z.number().min(-180).max(180).optional() }),
+    ]).optional(),
+  }),
 ]);
 
 class UserError extends Error {}
@@ -146,18 +158,46 @@ export async function POST(req: Request) {
           db.select().from(professionals).where(mine(professionals, input.professionalId)).limit(1),
         ]);
         if (!client || !service || !professional) throw new UserError("Cliente, serviço ou profissional não encontrado.");
+        if (professional.removedAt) throw new UserError(`${professional.name} não faz mais parte da equipe.`);
+        if (service.removedAt) throw new UserError(`${service.name} não é mais oferecido.`);
         const startsAt = new Date(input.startsAt);
         if (await hasConflict(db, shop.id, professional.id, startsAt, service.durationMin)) {
           throw new UserError(`${professional.name} já tem um atendimento nesse horário.`);
         }
         await db.insert(appointments).values({
           id: uuid(), shopId: shop.id, clientId: client.id, serviceId: service.id, professionalId: professional.id,
-          startsAt: startsAt.toISOString(), status: "agendado", createdAt: new Date().toISOString(),
+          startsAt: startsAt.toISOString(), status: "agendado", priceCents: input.priceCents ?? null, createdAt: new Date().toISOString(),
         });
         break;
       }
+      case "remover_profissional": {
+        const [pro] = await db.select().from(professionals).where(mine(professionals, input.professionalId)).limit(1);
+        if (!pro) throw new UserError("Barbeiro não encontrado.");
+        const now = new Date().toISOString();
+        const future = await db.select({ id: appointments.id }).from(appointments).where(and(
+          eq(appointments.shopId, shop.id), eq(appointments.professionalId, pro.id),
+          inArray(appointments.status, ["agendado", "confirmado"]), gt(appointments.startsAt, now)));
+        if (future.length) {
+          throw new UserError(`${pro.name} ainda tem ${future.length} horário${future.length > 1 ? "s" : ""} marcado${future.length > 1 ? "s" : ""}. Passe para outro barbeiro ou cancele antes de remover.`);
+        }
+        await db.update(professionals).set({ removedAt: now }).where(mine(professionals, pro.id));
+        break;
+      }
+      case "reativar_profissional":
+        await db.update(professionals).set({ removedAt: null }).where(mine(professionals, input.professionalId));
+        break;
+      case "remover_servico":
+        await db.update(services).set({ removedAt: new Date().toISOString() }).where(mine(services, input.serviceId));
+        break;
+      case "reativar_servico":
+        await db.update(services).set({ removedAt: null }).where(mine(services, input.serviceId));
+        break;
       case "status_agendamento":
-        await db.update(appointments).set({ status: input.status }).where(mine(appointments, input.appointmentId));
+        await db.update(appointments).set({ status: input.status, ...(input.priceCents !== undefined ? { priceCents: input.priceCents } : {}) })
+          .where(mine(appointments, input.appointmentId));
+        break;
+      case "valor_agendamento":
+        await db.update(appointments).set({ priceCents: input.priceCents }).where(mine(appointments, input.appointmentId));
         break;
       case "nova_campanha": {
         const { action: _a, ...campaign } = input;
@@ -165,7 +205,10 @@ export async function POST(req: Request) {
         break;
       }
       case "enviar_mensagem":
-        if (!(await sendManual(db, shop.id, input.clientId, input.body))) throw new UserError("Cliente não encontrado.");
+        if (!input.body && !input.attachment) throw new UserError("Escreva uma mensagem ou anexe algo.");
+        if (!(await sendManual(db, shop.id, input.clientId, input.body, new Date(), input.attachment ? JSON.stringify(input.attachment) : null))) {
+          throw new UserError("Cliente não encontrado.");
+        }
         break;
       case "responder":
         if (!(await applyReply(db, shop.id, input.messageId, input.reply))) throw new UserError("Mensagem não encontrada.");

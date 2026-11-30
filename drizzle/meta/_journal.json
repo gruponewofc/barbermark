@@ -22,6 +22,27 @@
       "when": 1796004473628,
       "tag": "0002_respostas",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1796005667390,
+      "tag": "0003_valor_atendimento",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1796005756969,
+      "tag": "0004_remover_equipe_servicos",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1796005849199,
+      "tag": "0005_anexos",
+      "breakpoints": true
     }
   ]
 }

@@ -46,15 +46,18 @@ async function loadAppointments(db: Db, shopId: string) {
     .select({
       id: appointments.id, clientId: appointments.clientId, startsAt: appointments.startsAt, status: appointments.status,
       serviceId: appointments.serviceId, professionalId: appointments.professionalId,
-      serviceName: services.name, durationMin: services.durationMin, priceCents: services.priceCents,
-      professionalName: professionals.name,
+      serviceName: services.name, durationMin: services.durationMin, suggestedCents: services.priceCents,
+      chargedCents: appointments.priceCents, professionalName: professionals.name,
     })
     .from(appointments)
     .innerJoin(services, eq(services.id, appointments.serviceId))
     .innerJoin(professionals, eq(professionals.id, appointments.professionalId))
     .where(eq(appointments.shopId, shopId))
     .orderBy(appointments.startsAt);
-  return rows.map((r) => ({ ...r, status: r.status as AppointmentStatus }));
+  // Vale o valor que quem atendeu definiu; sem ele, o preço sugerido do serviço.
+  return rows.map(({ suggestedCents, chargedCents, ...r }) => ({
+    ...r, status: r.status as AppointmentStatus, priceCents: chargedCents ?? suggestedCents, priceSet: chargedCents !== null,
+  }));
 }
 
 async function sentKeys(db: Db, shopId: string) {
@@ -200,12 +203,12 @@ export async function resetWithDemo(db: Db, shop: Shop, now = new Date()) {
 }
 
 /** Mensagem escrita pela barbearia numa conversa. */
-export async function sendManual(db: Db, shopId: string, clientId: string, body: string, now = new Date()) {
+export async function sendManual(db: Db, shopId: string, clientId: string, body: string, now = new Date(), attachment: string | null = null) {
   const [client] = await db.select().from(clients).where(and(eq(clients.id, clientId), eq(clients.shopId, shopId))).limit(1);
   if (!client) return false;
   const id = uuid();
   await db.insert(crmMessages).values({
-    id, shopId, clientId, kind: "manual", dedupeKey: `manual:${id}`, body, channel: "simulado", status: "enviada", sentAt: now.toISOString(),
+    id, shopId, clientId, kind: "manual", dedupeKey: `manual:${id}`, body, attachment, channel: "simulado", status: "enviada", sentAt: now.toISOString(),
   });
   return true;
 }
