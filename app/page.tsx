@@ -122,6 +122,70 @@ function Agenda() {
   </div>;
 }
 
+type ChatLine = { from: "crm" | "cliente" | "agenda"; text: string };
+const chats: { name: string; phone: string; tag: string; time: string; lines: ChatLine[] }[] = [
+  { name: "Caio Ribeiro", phone: "(11) 98764-2210", tag: "Lembrete", time: "15:00", lines: [
+    { from: "crm", text: "Oi, Caio! Seu horário é hoje às 15h30, corte + barba com o Lucas. Podemos confirmar?" },
+    { from: "cliente", text: "Sim, confirmado. Tô chegando" },
+    { from: "agenda", text: "Horário confirmado na agenda" },
+  ] },
+  { name: "Pedro Almeida", phone: "(11) 97731-4482", tag: "Retorno", time: "10:12", lines: [
+    { from: "crm", text: "Oi, Pedro! Já faz 16 dias desde o seu último corte. Quer marcar o próximo?" },
+    { from: "cliente", text: "Bora! Tem sábado de manhã?" },
+    { from: "crm", text: "Tem sim: 9h, 10h ou 11h30. Qual fica melhor?" },
+    { from: "cliente", text: "10h" },
+    { from: "agenda", text: "Agendado: sábado, 10h, com o Caio" },
+  ] },
+  { name: "Marcos Souza", phone: "(21) 99820-1175", tag: "Aniversário", time: "09:00", lines: [
+    { from: "crm", text: "Parabéns, Marcos! Seu presente é 15% de desconto no próximo corte. Bora reservar?" },
+    { from: "cliente", text: "Valeu demais! Quinta às 18h dá?" },
+    { from: "agenda", text: "Agendado: quinta, 18h · desconto de aniversário aplicado" },
+  ] },
+  { name: "Rafael Costa", phone: "(31) 98455-0391", tag: "Promoção", time: "Ontem", lines: [
+    { from: "crm", text: "Oi, Rafael! Essa semana o corte + barba sai por R$ 75. Quer aproveitar?" },
+    { from: "cliente", text: "Quero sim, sexta depois do almoço" },
+    { from: "agenda", text: "Agendado: sexta, 14h · promoção da semana" },
+  ] },
+];
+
+function CrmInbox() {
+  const [chat, setChat] = useState(0);
+  const [shown, setShown] = useState(1);
+  const [typing, setTyping] = useState(false);
+  const [rest, setRest] = useState(0);
+  const lines = chats[chat].lines;
+  useTicker(1100, () => {
+    if (shown < lines.length) {
+      if (!typing) { setTyping(true); return; }
+      setTyping(false); setShown(shown + 1); return;
+    }
+    if (rest < 2) { setRest(rest + 1); return; }
+    setRest(0); setShown(1); setChat((chat + 1) % chats.length);
+  });
+  const pick = (i: number) => { setChat(i); setShown(1); setTyping(false); setRest(0); };
+  const next = lines[shown];
+  const initials = (n: string) => n.split(" ").map((w) => w[0]).slice(0, 2).join("");
+
+  return <div className="inbox glow" data-reveal aria-label="Prévia ilustrativa das conversas do CRM pelo WhatsApp">
+    <aside className="inbox-list">
+      <div className="inbox-head"><b>Conversas</b><small><i className="live-dot" /> WhatsApp conectado</small></div>
+      {chats.map((c, i) => <button type="button" key={c.name} className={i === chat ? "on" : ""} onClick={() => pick(i)}>
+        <span className="avatar">{initials(c.name)}</span>
+        <span className="who"><b>{c.name}</b><small>{c.lines[i === chat ? Math.min(shown, c.lines.length) - 1 : c.lines.length - 1].text}</small></span>
+        <span className="meta"><small>{c.time}</small><em>{c.tag}</em></span>
+      </button>)}
+    </aside>
+    <div className="inbox-chat">
+      <div className="chat-top"><span className="avatar">{initials(chats[chat].name)}</span><div><b>{chats[chat].name}</b><small>{chats[chat].phone} · WhatsApp · {chats[chat].tag.toLowerCase()} automático</small></div></div>
+      <div className="chat-body" key={chat}>
+        {lines.slice(0, shown).map((l, i) => <p key={i} className={"msg " + l.from}>{l.from === "agenda" && <Icon name="calendar" />}{l.text}</p>)}
+        {typing && next && <p className={"msg typing-msg " + next.from} aria-hidden="true"><i /><i /><i /></p>}
+      </div>
+      <div className="chat-input"><span>Mensagem automática do CRM</span><Icon name="bolt" /></div>
+    </div>
+  </div>;
+}
+
 const times = ["14:30", "15:30", "16:00"];
 function Phone() {
   const [pick, setPick] = useState(1);
@@ -264,6 +328,12 @@ export default function Home() {
             </article>
           ))}
         </div>
+        <div className="inbox-intro" data-reveal>
+          <h3>Todas as conversas no mesmo lugar.</h3>
+          <p>O CRM conversa com seus clientes pelo WhatsApp. Quando o cliente responde, a agenda já se atualiza: confirmou, remarcou ou reservou.</p>
+          <small className="release-note">Prévia ilustrativa · conversas de exemplo</small>
+        </div>
+        <CrmInbox />
         <div className="section-action" data-reveal>{cta("Quero conhecer o CRM")}</div>
       </div></section>
       <section id="recursos" className="feature capabilities-section"><div className="wrap">
