@@ -95,7 +95,7 @@ export const crmMessages = sqliteTable("crm_messages", {
   id: text("id").primaryKey(),
   shopId: text("shop_id").notNull().references(() => barbershops.id),
   clientId: text("client_id").notNull().references(() => clients.id),
-  // lembrete | retorno | aniversario | campanha
+  // lembrete | retorno | aniversario | campanha | manual
   kind: text("kind").notNull(),
   // Garante no banco que a mesma mensagem nunca sai duas vezes.
   dedupeKey: text("dedupe_key").notNull(),
@@ -106,8 +106,10 @@ export const crmMessages = sqliteTable("crm_messages", {
   channel: text("channel").notNull().default("simulado"),
   status: text("status").notNull().default("enviada"),
   sentAt: text("sent_at").notNull(),
-  // confirmar | cancelar | parar
+  // confirmar | cancelar | parar | texto
   reply: text("reply"),
+  // Texto que o cliente respondeu (quando houver).
+  replyText: text("reply_text"),
   repliedAt: text("replied_at"),
 }, (t) => [
   uniqueIndex("crm_messages_dedupe_idx").on(t.shopId, t.dedupeKey),

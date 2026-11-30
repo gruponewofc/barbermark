@@ -5,13 +5,14 @@
 // banco desta página.
 import { createRoot } from "react-dom/client";
 import Painel from "/home/user/barbermark/app/painel/page";
+import { buildDemo } from "/home/user/barbermark/lib/crm/demo";
 import {
   DEFAULT_TEMPLATES, planAutomations, planCampaign, returnInfo,
   type Appointment, type Client, type PlannedMessage, type Segment, type Settings, type Shop,
 } from "/home/user/barbermark/lib/crm/engine";
 
 type Snap = { id: string; exists: boolean; data(): Record<string, unknown> | undefined };
-type DocRef = { get(): Promise<Snap>; set(d: Record<string, unknown>): Promise<void>; update(d: Record<string, unknown>): Promise<void> };
+type DocRef = { get(): Promise<Snap>; set(d: Record<string, unknown>): Promise<void>; update(d: Record<string, unknown>): Promise<void>; delete(): Promise<void> };
 type Db = { doc(p: string): DocRef; collection(p: string): { doc(id?: string): DocRef; get(): Promise<{ docs: Snap[] }> } };
 type ClaudeRuntime = { use(name: string): Promise<unknown> };
 const runtime = (window as unknown as { claude?: ClaudeRuntime }).claude;
@@ -74,7 +75,7 @@ async function deliver(db: Db, d: Data, planned: PlannedMessage[], now: Date) {
     if (have.has(id)) continue;
     await db.collection("messages").doc(id).set({
       clientId: m.clientId, kind: m.kind, dedupeKey: m.dedupeKey, appointmentId: m.appointmentId ?? null,
-      campaignId: m.campaignId ?? null, body: m.body, channel: "simulado", status: "enviada", sentAt: now.toISOString(), reply: null, repliedAt: null,
+      campaignId: m.campaignId ?? null, body: m.body, channel: "simulado", status: "enviada", sentAt: now.toISOString(), reply: null, replyText: null, repliedAt: null,
     });
     have.add(id); sent++;
   }
@@ -116,40 +117,20 @@ async function state(db: Db) {
 
 async function seedDemo(db: Db, d: Data, now = new Date()) {
   if (d.clients.length) throw new UserError("Os dados de exemplo só podem ser criados numa barbearia sem clientes.");
-  const day = 86_400_000;
-  const at = (ms: number) => new Date(now.getTime() + ms).toISOString();
+  const demo = buildDemo(now, uuid, d.shop.name);
   const created = now.toISOString();
-  const today = new Intl.DateTimeFormat("en-CA", { timeZone: d.shop.timezone, month: "2-digit", day: "2-digit" }).format(now);
-  const s = { corte: uuid(), barba: uuid(), combo: uuid(), sobr: uuid() };
-  const p = { caio: uuid(), lucas: uuid() };
-  const c = { joao: uuid(), pedro: uuid(), marcos: uuid(), rafael: uuid(), bruno: uuid() };
   const writes: [string, string, Record<string, unknown>][] = [
-    ["services", s.corte, { name: "Corte", durationMin: 30, priceCents: 5000 }],
-    ["services", s.barba, { name: "Barba", durationMin: 30, priceCents: 4000 }],
-    ["services", s.combo, { name: "Corte + barba", durationMin: 45, priceCents: 9000 }],
-    ["services", s.sobr, { name: "Sobrancelha", durationMin: 15, priceCents: 2000 }],
-    ["professionals", p.caio, { name: "Caio" }],
-    ["professionals", p.lucas, { name: "Lucas" }],
-    ["clients", c.joao, { name: "João Pereira", phone: "11988887777", birthday: "1992-07-10", consent: true, optedOutAt: null, createdAt: created }],
-    ["clients", c.pedro, { name: "Pedro Almeida", phone: "11977776666", birthday: "1988-01-22", consent: true, optedOutAt: null, createdAt: created }],
-    ["clients", c.marcos, { name: "Marcos Souza", phone: "11966665555", birthday: `1995-${today}`, consent: true, optedOutAt: null, createdAt: created }],
-    ["clients", c.rafael, { name: "Rafael Costa", phone: "11955554444", birthday: null, consent: true, optedOutAt: null, createdAt: created }],
-    ["clients", c.bruno, { name: "Bruno Lima", phone: "11944443333", birthday: `1990-${today}`, consent: false, optedOutAt: null, createdAt: created }],
+    ...demo.services.map(({ id, ...r }) => ["services", id, r] as [string, string, Record<string, unknown>]),
+    ...demo.professionals.map(({ id, ...r }) => ["professionals", id, r] as [string, string, Record<string, unknown>]),
+    ...demo.clients.map(({ id, ...r }) => ["clients", id, { ...r, optedOutAt: null, createdAt: created }] as [string, string, Record<string, unknown>]),
+    ...demo.appointments.map(({ id, ...r }) => ["appointments", id, { ...r, createdAt: created }] as [string, string, Record<string, unknown>]),
+    ...demo.campaigns.map(({ id, ...r }) => ["campaigns", id, r] as [string, string, Record<string, unknown>]),
+    ...demo.messages.map(({ id: _id, ...r }) => ["messages", r.dedupeKey, { ...r, channel: "simulado", status: "enviada" }] as [string, string, Record<string, unknown>]),
   ];
-  const appt = (clientId: string, serviceId: string, professionalId: string, startsAt: string, status: string): [string, string, Record<string, unknown>] =>
-    ["appointments", uuid(), { clientId, serviceId, professionalId, startsAt, status, createdAt: created }];
-  writes.push(
-    appt(c.joao, s.corte, p.caio, at(-40 * day), "concluido"),
-    appt(c.joao, s.corte, p.caio, at(20 * 60_000), "agendado"),
-    appt(c.pedro, s.combo, p.lucas, at(-44 * day), "concluido"),
-    appt(c.pedro, s.combo, p.lucas, at(-30 * day), "concluido"),
-    appt(c.pedro, s.combo, p.lucas, at(-16 * day), "concluido"),
-    appt(c.marcos, s.barba, p.lucas, at(-10 * day), "concluido"),
-    appt(c.rafael, s.corte, p.caio, at(-60 * day), "concluido"),
-    appt(c.bruno, s.corte, p.caio, at(-5 * day), "concluido"),
-    appt(c.bruno, s.barba, p.lucas, at(2 * day), "agendado"),
-  );
-  await Promise.all(writes.map(([col, id, data]) => db.collection(col).doc(id).set(data)));
+  // Grava em lotes para não sobrecarregar o banco da página.
+  for (let i = 0; i < writes.length; i += 12) {
+    await Promise.all(writes.slice(i, i + 12).map(([col, id, data]) => db.collection(col).doc(id).set(data)));
+  }
 }
 
 const text = (v: unknown, max: number, label: string) => {
@@ -173,6 +154,13 @@ async function handle(db: Db, body: Record<string, unknown>) {
   if (!d) throw new UserError("Cadastre sua barbearia primeiro.");
   switch (body.action) {
     case "dados_exemplo": return seedDemo(db, d, now);
+    case "reiniciar_exemplo": {
+      for (const col of ["messages", "appointments", "campaigns", "clients", "services", "professionals"]) {
+        const ids = (await all(db, col)).map((r) => r.id);
+        for (let i = 0; i < ids.length; i += 15) await Promise.all(ids.slice(i, i + 15).map((id) => db.collection(col).doc(id).delete()));
+      }
+      return seedDemo(db, { ...d, clients: [] }, now);
+    }
     case "rodar_crm": return;
     case "salvar_config": {
       const { action: _a, ...values } = body;
@@ -215,6 +203,14 @@ async function handle(db: Db, body: Record<string, unknown>) {
       const planned = planCampaign({ id, ...campaign }, { shop: d.shop, clients: d.clients, appointments: joined(d), sentKeys: new Set(d.messages.map((m) => m.id)), now });
       const sent = await deliver(db, d, planned, now);
       return db.collection("campaigns").doc(id).update({ sentAt: now.toISOString(), recipients: sent });
+    }
+    case "enviar_mensagem": {
+      if (!d.clients.some((c) => c.id === body.clientId)) throw new UserError("Cliente não encontrado.");
+      const id = "manual:" + uuid();
+      return db.collection("messages").doc(id).set({
+        clientId: body.clientId, kind: "manual", dedupeKey: id, appointmentId: null, campaignId: null,
+        body: text(body.body, 600, "mensagem"), channel: "simulado", status: "enviada", sentAt: now.toISOString(), reply: null, replyText: null, repliedAt: null,
+      });
     }
     case "responder": {
       const msg = d.messages.find((m) => m.id === body.messageId);

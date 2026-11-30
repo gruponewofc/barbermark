@@ -5,6 +5,7 @@ import type { getDb } from "../../db";
 import {
   appointments, barbershops, campaigns, clients, crmMessages, crmSettings, professionals, services,
 } from "../../db/schema";
+import { buildDemo } from "./demo";
 import {
   DEFAULT_TEMPLATES, planAutomations, planCampaign, returnInfo,
   type Appointment, type AppointmentStatus, type PlannedMessage, type Segment, type Settings, type Shop,
@@ -164,53 +165,47 @@ export async function loadDashboard(db: Db, shop: Shop, now = new Date()) {
   return { shop, settings, clients: clientsView, services: serviceRows, professionals: professionalRows, appointments: appts, messages, campaigns: campaignRows };
 }
 
-/** Dados de exemplo para ver o CRM funcionando. Só cria se a barbearia ainda não tem clientes. */
+/** Dados de exemplo para conhecer o painel. Só cria se a barbearia ainda não tem clientes. */
 export async function seedDemo(db: Db, shop: Shop, now = new Date()) {
   const existing = await db.select({ id: clients.id }).from(clients).where(eq(clients.shopId, shop.id)).limit(1);
   if (existing.length) return false;
-  const day = 86_400_000;
-  const at = (offsetMs: number) => new Date(now.getTime() + offsetMs).toISOString();
-  const s = { corte: uuid(), barba: uuid(), combo: uuid() };
-  const p = { caio: uuid(), lucas: uuid() };
-  const c = { joao: uuid(), pedro: uuid(), marcos: uuid(), rafael: uuid(), bruno: uuid() };
-  const today = new Intl.DateTimeFormat("en-CA", { timeZone: shop.timezone, month: "2-digit", day: "2-digit" }).format(now);
+  const d = buildDemo(now, uuid, shop.name);
   const created = now.toISOString();
-  const appt = (clientId: string, serviceId: string, professionalId: string, startsAt: string, status: AppointmentStatus) =>
-    db.insert(appointments).values({ id: uuid(), shopId: shop.id, clientId, serviceId, professionalId, startsAt, status, createdAt: created });
+  const shopId = shop.id;
+  const chunks = <T,>(rows: T[], size = 20) => Array.from({ length: Math.ceil(rows.length / size) }, (_, i) => rows.slice(i * size, i * size + size));
+  await db.batch([
+    db.insert(services).values(d.services.map((r) => ({ ...r, shopId }))),
+    db.insert(professionals).values(d.professionals.map((r) => ({ ...r, shopId }))),
+    db.insert(clients).values(d.clients.map((r) => ({ ...r, shopId, createdAt: created }))),
+  ]);
+  for (const rows of chunks(d.appointments)) await db.insert(appointments).values(rows.map((r) => ({ ...r, shopId, createdAt: created })));
+  for (const rows of chunks(d.campaigns)) await db.insert(campaigns).values(rows.map((r) => ({ ...r, shopId })));
+  for (const rows of chunks(d.messages)) {
+    await db.insert(crmMessages).values(rows.map((r) => ({ ...r, id: uuid(), shopId, channel: "simulado", status: "enviada" })));
+  }
+  return true;
+}
 
+/** Apaga os dados da barbearia (menos o nome e as automações) e carrega o exemplo completo. */
+export async function resetWithDemo(db: Db, shop: Shop, now = new Date()) {
   await db.batch([
-    db.insert(services).values([
-      { id: s.corte, shopId: shop.id, name: "Corte", durationMin: 30, priceCents: 5000 },
-      { id: s.barba, shopId: shop.id, name: "Barba", durationMin: 30, priceCents: 4000 },
-      { id: s.combo, shopId: shop.id, name: "Corte + barba", durationMin: 45, priceCents: 9000 },
-    ]),
-    db.insert(professionals).values([
-      { id: p.caio, shopId: shop.id, name: "Caio" },
-      { id: p.lucas, shopId: shop.id, name: "Lucas" },
-    ]),
-    db.insert(clients).values([
-      // Horário daqui a 20 minutos → recebe o lembrete.
-      { id: c.joao, shopId: shop.id, name: "João Pereira", phone: "11988887777", birthday: "1992-07-10", consent: true, createdAt: created },
-      // Volta a cada 14 dias e está no 16º dia sem reserva → recebe convite de retorno.
-      { id: c.pedro, shopId: shop.id, name: "Pedro Almeida", phone: "11977776666", birthday: "1988-01-22", consent: true, createdAt: created },
-      // Aniversário hoje → recebe parabéns (a partir das 9h).
-      { id: c.marcos, shopId: shop.id, name: "Marcos Souza", phone: "11966665555", birthday: `1995-${today}`, consent: true, createdAt: created },
-      // Sumido há 2 meses → entra no segmento "inativos" das campanhas.
-      { id: c.rafael, shopId: shop.id, name: "Rafael Costa", phone: "11955554444", birthday: null, consent: true, createdAt: created },
-      // Não autorizou mensagens → o CRM nunca envia nada para ele.
-      { id: c.bruno, shopId: shop.id, name: "Bruno Lima", phone: "11944443333", birthday: `1990-${today}`, consent: false, createdAt: created },
-    ]),
+    db.delete(crmMessages).where(eq(crmMessages.shopId, shop.id)),
+    db.delete(appointments).where(eq(appointments.shopId, shop.id)),
+    db.delete(campaigns).where(eq(campaigns.shopId, shop.id)),
+    db.delete(clients).where(eq(clients.shopId, shop.id)),
+    db.delete(services).where(eq(services.shopId, shop.id)),
+    db.delete(professionals).where(eq(professionals.shopId, shop.id)),
   ]);
-  await db.batch([
-    appt(c.joao, s.corte, p.caio, at(-40 * day), "concluido"),
-    appt(c.joao, s.corte, p.caio, at(20 * 60_000), "agendado"),
-    appt(c.pedro, s.combo, p.lucas, at(-44 * day), "concluido"),
-    appt(c.pedro, s.combo, p.lucas, at(-30 * day), "concluido"),
-    appt(c.pedro, s.combo, p.lucas, at(-16 * day), "concluido"),
-    appt(c.marcos, s.barba, p.lucas, at(-10 * day), "concluido"),
-    appt(c.rafael, s.corte, p.caio, at(-60 * day), "concluido"),
-    appt(c.bruno, s.corte, p.caio, at(-5 * day), "concluido"),
-    appt(c.bruno, s.barba, p.lucas, at(2 * day), "agendado"),
-  ]);
+  return seedDemo(db, shop, now);
+}
+
+/** Mensagem escrita pela barbearia numa conversa. */
+export async function sendManual(db: Db, shopId: string, clientId: string, body: string, now = new Date()) {
+  const [client] = await db.select().from(clients).where(and(eq(clients.id, clientId), eq(clients.shopId, shopId))).limit(1);
+  if (!client) return false;
+  const id = uuid();
+  await db.insert(crmMessages).values({
+    id, shopId, clientId, kind: "manual", dedupeKey: `manual:${id}`, body, channel: "simulado", status: "enviada", sentAt: now.toISOString(),
+  });
   return true;
 }

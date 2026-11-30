@@ -96,12 +96,29 @@ export function Effects() {
 }
 
 /** Ícones desenhados (em vez de símbolos de texto). */
-export function Icon({ name }: { name: "check" | "calendar" | "chat" | "bolt" }) {
-  const paths = {
+export type IconName = "check" | "calendar" | "chat" | "bolt" | "home" | "users" | "megaphone" | "sliders" | "scissors"
+  | "send" | "plus" | "left" | "right" | "clock" | "x" | "search" | "money" | "chart";
+
+export function Icon({ name, size = 14 }: { name: IconName; size?: number }) {
+  const paths: Record<IconName, React.ReactNode> = {
     check: <path d="M5 12.5l4.2 4L19 7" />,
     calendar: <><rect x="4" y="5.5" width="16" height="14" rx="3" /><path d="M8 3.5v4M16 3.5v4M4 10h16" /></>,
     chat: <path d="M5 6.5A2.5 2.5 0 0 1 7.5 4h9A2.5 2.5 0 0 1 19 6.5v6a2.5 2.5 0 0 1-2.5 2.5H11l-4 4v-4h0A2 2 0 0 1 5 13z" />,
     bolt: <path d="M13 3L6 13h5l-1 8 7-10h-5z" />,
+    home: <path d="M4 11l8-6.5 8 6.5M6.5 9.5V19h11V9.5M10 19v-5h4v5" />,
+    users: <><circle cx="9" cy="8.5" r="3.2" /><path d="M3.5 19c.6-3.3 2.8-5 5.5-5s4.9 1.7 5.5 5M15.5 5.6a3.1 3.1 0 0 1 0 5.8M17.5 14.3c1.7.6 2.8 2.1 3 4.7" /></>,
+    megaphone: <path d="M4 10v4h3l7 4V6L7 10zM17 9.5a3.5 3.5 0 0 1 0 5M7 14l1.5 5h2.5l-1.3-4.4" />,
+    sliders: <path d="M5 6h9M18 6h1M5 12h3M12 12h7M5 18h11M20 18h-1M14 4v4M8 10v4M16 16v4" />,
+    scissors: <><circle cx="6.5" cy="7" r="2.5" /><circle cx="6.5" cy="17" r="2.5" /><path d="M8.6 8.4L20 16M8.6 15.6L20 8" /></>,
+    send: <path d="M4 12l16-7-6 16-3-7zM11 14l9-9" />,
+    plus: <path d="M12 5v14M5 12h14" />,
+    left: <path d="M14.5 6l-6 6 6 6" />,
+    right: <path d="M9.5 6l6 6-6 6" />,
+    clock: <><circle cx="12" cy="12" r="8" /><path d="M12 7.5V12l3 2" /></>,
+    x: <path d="M6 6l12 12M18 6L6 18" />,
+    search: <><circle cx="11" cy="11" r="6" /><path d="M20 20l-4.5-4.5" /></>,
+    money: <><rect x="3.5" y="6.5" width="17" height="11" rx="2.5" /><circle cx="12" cy="12" r="2.5" /><path d="M7 9.5v.01M17 14.5v.01" /></>,
+    chart: <path d="M4 19h16M7 16v-5M11.5 16V7M16 16v-8" />,
   };
-  return <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name]}</svg>;
+  return <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name]}</svg>;
 }

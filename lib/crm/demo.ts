@@ -1,0 +1,181 @@
+// Dados de exemplo para conhecer o painel: 3 barbeiros, 16 clientes, histórico
+// de 3 meses, agenda de hoje e amanhã cheia e conversas já acontecendo.
+// Função pura: quem chama grava as linhas no banco (servidor ou link de teste).
+import { DEFAULT_TEMPLATES, render, type AppointmentStatus, type MessageKind } from "./engine";
+
+export type DemoData = {
+  services: { id: string; name: string; durationMin: number; priceCents: number }[];
+  professionals: { id: string; name: string }[];
+  clients: { id: string; name: string; phone: string; birthday: string | null; consent: boolean }[];
+  appointments: { id: string; clientId: string; serviceId: string; professionalId: string; startsAt: string; status: AppointmentStatus }[];
+  messages: {
+    id: string; clientId: string; kind: MessageKind; dedupeKey: string; appointmentId: string | null; campaignId: string | null;
+    body: string; sentAt: string; reply: string | null; replyText: string | null; repliedAt: string | null;
+  }[];
+  campaigns: { id: string; name: string; message: string; segment: string; sentAt: string; recipients: number; createdAt: string }[];
+};
+
+const MIN = 60_000;
+const DAY = 86_400_000;
+// São Paulo não tem horário de verão desde 2019.
+const OFFSET = "-03:00";
+
+export function buildDemo(now: Date, uuid: () => string, shopName: string): DemoData {
+  const dayKey = (offset: number) => new Date(now.getTime() - 3 * 3_600_000 + offset * DAY).toISOString().slice(0, 10);
+  const at = (offset: number, hhmm: string) => new Date(`${dayKey(offset)}T${hhmm}:00${OFFSET}`).toISOString();
+  const todayMD = dayKey(0).slice(5);
+
+  const svc = {
+    corte: { id: uuid(), name: "Corte", durationMin: 30, priceCents: 4500 },
+    barba: { id: uuid(), name: "Barba", durationMin: 30, priceCents: 3500 },
+    combo: { id: uuid(), name: "Corte + barba", durationMin: 50, priceCents: 7500 },
+    sobrancelha: { id: uuid(), name: "Sobrancelha", durationMin: 15, priceCents: 1500 },
+    pigmentacao: { id: uuid(), name: "Pigmentação", durationMin: 40, priceCents: 6000 },
+    nevou: { id: uuid(), name: "Nevou (platinado)", durationMin: 120, priceCents: 18000 },
+    selagem: { id: uuid(), name: "Selagem", durationMin: 60, priceCents: 9000 },
+  };
+  type SvcKey = keyof typeof svc;
+  const pro = { caio: { id: uuid(), name: "Caio" }, lucas: { id: uuid(), name: "Lucas" }, rafael: { id: uuid(), name: "Rafael" } };
+  type ProKey = keyof typeof pro;
+
+  // [nome, telefone, aniversário, autorizou, ritmo de retorno em dias]
+  const people: [string, string, string | null, boolean, number][] = [
+    ["João Pereira", "11988887777", "1992-07-10", true, 21],
+    ["Pedro Almeida", "11977776666", "1988-01-22", true, 14],
+    ["Marcos Souza", "11966665555", `1995-${todayMD}`, true, 20],
+    ["Rafael Costa", "11955554444", null, true, 21],
+    ["Bruno Lima", "11944443333", `1990-${todayMD}`, false, 30],
+    ["Thiago Martins", "11991234567", "1997-03-14", true, 15],
+    ["Gustavo Rocha", "11992345678", "1993-11-02", true, 18],
+    ["Felipe Andrade", "21993456789", "1999-05-27", true, 25],
+    ["Leonardo Dias", "11994567890", "1986-09-09", true, 28],
+    ["Matheus Carvalho", "11995678901", null, true, 14],
+    ["Diego Nascimento", "31996789012", "1991-12-19", true, 21],
+    ["André Barbosa", "11997890123", "1984-04-03", true, 30],
+    ["Vinícius Ramos", "11998901234", "2000-08-15", true, 16],
+    ["Henrique Moura", "11999012345", "1994-02-28", true, 20],
+    ["Caio Fernandes", "11981234098", "1998-06-30", true, 18],
+    ["Lucas Teixeira", "11982345109", "1996-10-21", true, 24],
+  ];
+  const clients = people.map(([name, phone, birthday, consent]) => ({ id: uuid(), name, phone, birthday, consent }));
+  const C = (name: string) => clients.find((c) => c.name.startsWith(name))!;
+
+  const appointments: DemoData["appointments"] = [];
+  const messages: DemoData["messages"] = [];
+  const add = (clientId: string, s: SvcKey, p: ProKey, startsAt: string, status: AppointmentStatus) => {
+    const a = { id: uuid(), clientId, serviceId: svc[s].id, professionalId: pro[p].id, startsAt, status };
+    appointments.push(a);
+    return a;
+  };
+
+  // Histórico: 3 visitas por cliente, no ritmo de cada um.
+  const histServices: SvcKey[] = ["corte", "combo", "barba", "corte", "pigmentacao", "combo", "selagem"];
+  const pros: ProKey[] = ["caio", "lucas", "rafael"];
+  people.forEach(([name, , , , rhythm], i) => {
+    const client = clients[i];
+    // Pedro está no 16º dia (volta a cada 14 + 2 de carência): recebe o convite de retorno.
+    // Rafael sumiu há 2 meses: entra no segmento de inativos.
+    const lastAgo = name.startsWith("Pedro") ? 16 : name.startsWith("Rafael") ? 60 : 2 + (i * 5) % Math.max(3, rhythm - 4);
+    for (let v = 0; v < 3; v++) {
+      const daysAgo = lastAgo + v * rhythm;
+      if (daysAgo > 95) break;
+      const hour = 9 + ((i * 3 + v * 2) % 9);
+      // A última visita do Pedro foi há 16 dias e 1 hora, para o convite já estar vencido.
+      const startsAt = name.startsWith("Pedro")
+        ? new Date(now.getTime() - daysAgo * DAY - 60 * MIN).toISOString()
+        : at(-daysAgo, `${String(hour).padStart(2, "0")}:00`);
+      add(client.id, histServices[(i + v) % histServices.length], pros[(i + v) % 3], startsAt, "concluido");
+    }
+  });
+
+  // Base de clientes da barbearia: atendidos nos últimos 13 dias (o movimento do dia a dia)
+  // e uns 40 dias antes. Assim o ritmo deles é de ~40 dias e ninguém recebe convite agora.
+  const firsts = ["Arthur", "Bernardo", "Davi", "Enzo", "Gabriel", "Heitor", "Igor", "Kauã", "Luan", "Murilo", "Nicolas", "Otávio", "Paulo", "Renan", "Samuel", "Tiago", "Vitor", "Wesley", "Yuri", "Breno"];
+  const lasts = ["Silva", "Santos", "Oliveira", "Souza", "Lima", "Gomes", "Ribeiro"];
+  const walkServices: SvcKey[] = ["corte", "corte", "combo", "barba", "corte", "combo", "sobrancelha", "pigmentacao", "selagem"];
+  let w = 0;
+  for (let ago = 1; ago <= 13; ago++) {
+    const perDay = 7 + ((ago * 5) % 6);
+    for (let k = 0; k < perDay; k++, w++) {
+      const name = `${firsts[w % firsts.length]} ${lasts[Math.floor(w / firsts.length) % lasts.length]}`;
+      const client = { id: uuid(), name, phone: `119${String(70000000 + w * 7919).slice(0, 8)}`, birthday: null, consent: w % 6 !== 5 };
+      clients.push(client);
+      const hour = 9 + (k * 7) % 10;
+      const mm = k % 2 ? "30" : "00";
+      add(client.id, walkServices[w % walkServices.length], pros[k % 3], at(-ago, `${String(hour).padStart(2, "0")}:${mm}`), w % 17 === 3 ? "faltou" : "concluido");
+      add(client.id, walkServices[(w + 3) % walkServices.length], pros[(k + 1) % 3], at(-(ago + 38 + (w % 9)), "15:00"), "concluido");
+    }
+  }
+
+  // Agenda de hoje e de amanhã. [hora, cliente, serviço]
+  const plan: Record<ProKey, [string, string, SvcKey][]> = {
+    caio: [["09:00", "Thiago", "corte"], ["10:00", "Gustavo", "combo"], ["11:00", "Felipe", "corte"], ["13:30", "Leonardo", "barba"], ["14:30", "Matheus", "combo"], ["16:00", "Diego", "corte"], ["17:00", "André", "sobrancelha"], ["18:00", "Vinícius", "corte"]],
+    lucas: [["09:30", "Henrique", "combo"], ["11:00", "Caio Fernandes", "pigmentacao"], ["14:00", "Lucas Teixeira", "corte"], ["15:00", "Vinícius", "nevou"], ["18:00", "Marcos", "barba"]],
+    rafael: [["10:00", "Leonardo", "selagem"], ["11:30", "Matheus", "corte"], ["13:00", "Felipe", "combo"], ["15:30", "Thiago", "barba"], ["17:00", "Gustavo", "combo"], ["18:30", "Henrique", "corte"]],
+  };
+  // João tem horário daqui a uns 20 minutos com o Caio: o lembrete sai na hora.
+  const joaoStart = new Date(Math.ceil((now.getTime() + 20 * MIN) / (5 * MIN)) * 5 * MIN);
+  const joaoEnd = joaoStart.getTime() + svc.corte.durationMin * MIN;
+  const confirmations = ["Confirmado! Até já", "Sim, tô indo", "Confirmo 👍", "Pode deixar, chego no horário", "Sim!"];
+  let n = 0;
+  for (const offset of [0, 1]) {
+    for (const p of pros) {
+      for (const [hhmm, who, s] of plan[p]) {
+        // Amanhã a agenda é um pouco mais leve.
+        if (offset === 1 && (n++ % 3 === 0)) continue;
+        const startsAt = at(offset, hhmm);
+        const start = Date.parse(startsAt);
+        const end = start + svc[s].durationMin * MIN;
+        if (p === "caio" && start < joaoEnd && joaoStart.getTime() < end) continue;
+        const status: AppointmentStatus = end <= now.getTime()
+          ? (appointments.length % 9 === 4 ? "faltou" : "concluido")
+          : start <= now.getTime() ? "confirmado"
+          : appointments.length % 2 ? "confirmado" : "agendado";
+        const client = C(who);
+        const a = add(client.id, s, p, startsAt, status);
+        // Os que já foram atendidos hoje receberam o lembrete e confirmaram pelo WhatsApp.
+        if (offset === 0 && start <= now.getTime() && status !== "faltou") {
+          const sent = new Date(start - 30 * MIN);
+          messages.push({
+            id: `lembrete:${a.id}`, clientId: client.id, kind: "lembrete", dedupeKey: `lembrete:${a.id}`, appointmentId: a.id, campaignId: null,
+            body: render(DEFAULT_TEMPLATES.reminder, { nome: client.name.split(" ")[0], barbearia: shopName, horario: hhmm, servico: svc[s].name, profissional: pro[p].name }),
+            sentAt: sent.toISOString(), reply: "confirmar", replyText: confirmations[messages.length % confirmations.length], repliedAt: new Date(sent.getTime() + 4 * MIN).toISOString(),
+          });
+        }
+      }
+    }
+  }
+  add(C("João").id, "corte", "caio", joaoStart.toISOString(), "agendado");
+
+  // Conversa de retorno que virou agendamento (Gustavo, há 3 dias).
+  const wesAgo = (d: number, hhmm: string) => at(-d, hhmm);
+  const gustavo = C("Gustavo");
+  const sat = add(gustavo.id, "combo", "lucas", at(2, "10:00"), "confirmado");
+  messages.push(
+    { id: `retorno:${gustavo.id}:demo`, clientId: gustavo.id, kind: "retorno", dedupeKey: `retorno:${gustavo.id}:demo`, appointmentId: null, campaignId: null,
+      body: render(DEFAULT_TEMPLATES.return, { nome: "Gustavo", barbearia: shopName }), sentAt: wesAgo(3, "10:00"),
+      reply: "texto", replyText: "Bora! Tem sábado de manhã?", repliedAt: wesAgo(3, "10:07") },
+    { id: `manual:${uuid()}`, clientId: gustavo.id, kind: "manual", dedupeKey: `manual:demo-1`, appointmentId: sat.id, campaignId: null,
+      body: "Tem sim! 10h com o Lucas, corte + barba. Posso confirmar?", sentAt: wesAgo(3, "10:09"),
+      reply: "confirmar", replyText: "Fechado, pode confirmar", repliedAt: wesAgo(3, "10:12") },
+  );
+
+  // Campanha da semana passada.
+  const campaignId = uuid();
+  const campaignText = "Oi, {nome}! Sexta tem corte + barba por R$ 65 na {barbearia}. Quer garantir seu horário?";
+  const targets = ["Felipe", "Leonardo", "Diego", "André", "Henrique"];
+  targets.forEach((who, i) => {
+    const c = C(who);
+    messages.push({
+      id: `campanha:${campaignId}:${c.id}`, clientId: c.id, kind: "campanha", dedupeKey: `campanha:${campaignId}:${c.id}`, appointmentId: null, campaignId,
+      body: render(campaignText, { nome: c.name.split(" ")[0], barbearia: shopName }), sentAt: wesAgo(6, "11:00"),
+      reply: i === 2 ? "texto" : null, replyText: i === 2 ? "Quero! Sexta 18h tem?" : null, repliedAt: i === 2 ? wesAgo(6, "11:24") : null,
+    });
+  });
+  const campaigns = [{ id: campaignId, name: "Combo de sexta", message: campaignText, segment: "todos", sentAt: wesAgo(6, "11:00"), recipients: targets.length, createdAt: wesAgo(6, "11:00") }];
+
+  return {
+    services: Object.values(svc), professionals: Object.values(pro),
+    clients, appointments, messages, campaigns,
+  };
+}

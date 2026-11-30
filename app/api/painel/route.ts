@@ -5,7 +5,7 @@ import { z } from "zod";
 import { getDb } from "../../../db";
 import { appointments, clients, crmSettings, professionals, services } from "../../../db/schema";
 import {
-  applyReply, createShop, getShopForUser, hasConflict, loadDashboard, runAutomations, seedDemo, sendCampaign, uuid,
+  applyReply, createShop, resetWithDemo, sendManual, getShopForUser, hasConflict, loadDashboard, runAutomations, seedDemo, sendCampaign, uuid,
 } from "../../../lib/crm/store";
 
 const text = (max: number) => z.string().trim().min(1).max(max);
@@ -15,6 +15,7 @@ const birthday = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().or(z.literal
 const actions = z.discriminatedUnion("action", [
   z.object({ action: z.literal("criar_barbearia"), name: text(80) }),
   z.object({ action: z.literal("dados_exemplo") }),
+  z.object({ action: z.literal("reiniciar_exemplo") }),
   z.object({ action: z.literal("rodar_crm") }),
   z.object({
     action: z.literal("salvar_config"),
@@ -39,6 +40,7 @@ const actions = z.discriminatedUnion("action", [
     segment: z.enum(["todos", "inativos", "frequentes", "aniversariantes_mes"]),
   }),
   z.object({ action: z.literal("responder"), messageId: z.string().uuid(), reply: z.enum(["confirmar", "cancelar", "parar"]) }),
+  z.object({ action: z.literal("enviar_mensagem"), clientId: z.string().uuid(), body: text(600) }),
 ]);
 
 class UserError extends Error {}
@@ -111,6 +113,9 @@ export async function POST(req: Request) {
       case "dados_exemplo":
         if (!(await seedDemo(db, shop))) throw new UserError("Os dados de exemplo só podem ser criados numa barbearia sem clientes.");
         break;
+      case "reiniciar_exemplo":
+        await resetWithDemo(db, shop);
+        break;
       case "rodar_crm":
         break; // state() abaixo já roda o CRM
       case "salvar_config": {
@@ -159,6 +164,9 @@ export async function POST(req: Request) {
         await sendCampaign(db, shop, campaign);
         break;
       }
+      case "enviar_mensagem":
+        if (!(await sendManual(db, shop.id, input.clientId, input.body))) throw new UserError("Cliente não encontrado.");
+        break;
       case "responder":
         if (!(await applyReply(db, shop.id, input.messageId, input.reply))) throw new UserError("Mensagem não encontrada.");
         break;

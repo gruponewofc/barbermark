@@ -9,7 +9,7 @@
 // nunca gera envio repetido.
 
 export type AppointmentStatus = "agendado" | "confirmado" | "concluido" | "cancelado" | "faltou";
-export type MessageKind = "lembrete" | "retorno" | "aniversario" | "campanha";
+export type MessageKind = "lembrete" | "retorno" | "aniversario" | "campanha" | "manual";
 export type Segment = "todos" | "inativos" | "frequentes" | "aniversariantes_mes";
 
 export type Shop = { id: string; name: string; timezone: string };
