@@ -5,7 +5,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { FormEvent, ReactNode } from "react";
 import { Effects, Icon, type IconName } from "../effects";
-import { canContact, render, segmentClients, type Appointment as EngineAppointment, type Segment } from "../../lib/crm/engine";
+import { canContact, render, segmentClients, TRIGGERS, type Appointment as EngineAppointment, type RuleTrigger, type Segment } from "../../lib/crm/engine";
+import { coverage, freeSlots, planUsage, subStatus, PAYMENT_LABEL, ROLE_LABEL, type PaymentMethod, type Role } from "../../lib/crm/access";
 import "../motion.css";
 import "./painel.css";
 
@@ -19,44 +20,54 @@ type Settings = {
 };
 type Client = {
   id: string; name: string; phone: string; birthday: string | null; consent: boolean; optedOutAt: string | null;
-  visits: number; lastVisit: string | null; intervalDays: number | null; returnDueAt: string | null;
+  visits: number; lastVisit: string | null; intervalDays: number | null; returnDueAt: string | null; email?: string | null;
 };
 type Service = { id: string; name: string; durationMin: number; priceCents: number; removedAt?: string | null };
-type Professional = { id: string; name: string; removedAt?: string | null };
+type Professional = { id: string; name: string; removedAt?: string | null; commissionPct?: number; email?: string | null };
 const current = <T extends { removedAt?: string | null }>(rows: T[]) => rows.filter((r) => !r.removedAt);
 type Appointment = {
   id: string; clientId: string; startsAt: string; status: string; serviceId: string; professionalId: string;
   serviceName: string; professionalName: string; durationMin: number; priceCents: number; priceSet: boolean;
+  paymentMethod?: string | null; subscriptionId?: string | null; referencePhoto?: string | null; busy?: boolean;
 };
 type Message = {
   id: string; clientId: string; kind: string; body: string; channel: string; sentAt: string;
   reply: string | null; replyText: string | null; repliedAt: string | null; appointmentId: string | null; campaignId: string | null;
-  attachment?: string | null;
+  attachment?: string | null; ruleId?: string | null;
 };
 type Attachment =
   | { type: "image" | "video" | "audio" | "document"; url: string; name: string; size: number; mime: string; duration?: number }
   | { type: "location"; label: string; lat?: number; lng?: number };
 const parseAttachment = (raw?: string | null): Attachment | null => { if (!raw) return null; try { return JSON.parse(raw) as Attachment; } catch { return null; } };
 type Campaign = { id: string; name: string; segment: string; message: string; sentAt: string | null; recipients: number };
+type Plan = { id: string; name: string; description?: string | null; priceCents: number; serviceIds: string[]; quantity: number | null; discountPct: number; removedAt?: string | null };
+type Sub = { id: string; clientId: string; planId: string; planName: string; startedAt: string; renewsAt: string; lastPaidAt: string | null; status: string };
+type RuleRow = { id: string; name: string; trigger: RuleTrigger; offset: number; serviceId: string | null; professionalId: string | null; message: string; enabled: boolean };
+type Member = { id: string; name: string; email: string; role: string };
+type Viewer = { role: Role; professionalId?: string | null; clientId?: string | null };
 type Dashboard = {
   shop: { id: string; name: string; timezone: string } | null;
   settings: Settings; clients: Client[]; services: Service[]; professionals: Professional[];
   appointments: Appointment[]; messages: Message[]; campaigns: Campaign[];
+  plans: Plan[]; subscriptions: Sub[]; rules: RuleRow[]; members: Member[];
+  viewer: Viewer; realRole: Role;
 };
 type Act = (payload: Record<string, unknown>, success?: string) => Promise<Dashboard | false>;
-type View = "inicio" | "agenda" | "conversas" | "clientes" | "campanhas" | "automacoes" | "cadastros";
+type View = "inicio" | "agenda" | "conversas" | "clientes" | "campanhas" | "automacoes" | "planos" | "financeiro" | "cadastros";
 
-const VIEWS: { id: View; label: string; short: string; icon: IconName }[] = [
-  { id: "inicio", label: "Início", short: "Início", icon: "home" },
-  { id: "agenda", label: "Agenda", short: "Agenda", icon: "calendar" },
-  { id: "conversas", label: "Conversas", short: "Conversas", icon: "chat" },
-  { id: "clientes", label: "Clientes", short: "Clientes", icon: "users" },
-  { id: "campanhas", label: "Campanhas", short: "Promoções", icon: "megaphone" },
-  { id: "automacoes", label: "Automações", short: "Robôs", icon: "bolt" },
-  { id: "cadastros", label: "Serviços e equipe", short: "Equipe", icon: "scissors" },
+const VIEWS: { id: View; label: string; short: string; icon: IconName; roles: Role[] }[] = [
+  { id: "inicio", label: "Início", short: "Início", icon: "home", roles: ["dono", "recepcao", "barbeiro"] },
+  { id: "agenda", label: "Agenda", short: "Agenda", icon: "calendar", roles: ["dono", "recepcao", "barbeiro"] },
+  { id: "conversas", label: "Conversas", short: "Conversas", icon: "chat", roles: ["dono", "recepcao"] },
+  { id: "clientes", label: "Clientes", short: "Clientes", icon: "users", roles: ["dono", "recepcao"] },
+  { id: "campanhas", label: "Campanhas", short: "Promoções", icon: "megaphone", roles: ["dono", "recepcao"] },
+  { id: "automacoes", label: "Automações", short: "Robôs", icon: "bolt", roles: ["dono"] },
+  { id: "planos", label: "Planos", short: "Planos", icon: "card", roles: ["dono", "recepcao"] },
+  { id: "financeiro", label: "Financeiro", short: "Caixa", icon: "money", roles: ["dono"] },
+  { id: "cadastros", label: "Serviços e equipe", short: "Equipe", icon: "scissors", roles: ["dono"] },
 ];
 
-const KIND_LABEL: Record<string, string> = { lembrete: "Lembrete", retorno: "Retorno", aniversario: "Aniversário", campanha: "Campanha", manual: "Mensagem" };
+const KIND_LABEL: Record<string, string> = { lembrete: "Lembrete", retorno: "Retorno", aniversario: "Aniversário", campanha: "Campanha", manual: "Mensagem", automacao: "Automação", cliente: "Cliente" };
 const STATUS_LABEL: Record<string, string> = { agendado: "Agendado", confirmado: "Confirmado", concluido: "Concluído", cancelado: "Cancelado", faltou: "Faltou" };
 const REPLY_DEFAULT: Record<string, string> = { confirmar: "Sim, confirmado", cancelar: "Não vou conseguir ir", parar: "Parar" };
 const SEGMENTS: { value: Segment; label: string }[] = [
@@ -64,6 +75,8 @@ const SEGMENTS: { value: Segment; label: string }[] = [
   { value: "inativos", label: "Inativos (mais de 30 dias sem vir)" },
   { value: "frequentes", label: "Frequentes (3+ visitas em 90 dias)" },
   { value: "aniversariantes_mes", label: "Aniversariantes do mês" },
+  { value: "assinantes", label: "Assinantes de plano" },
+  { value: "sem_plano", label: "Quem ainda não tem plano" },
 ];
 
 // ---------------------------------------------------------------------------
@@ -108,6 +121,10 @@ export default function Painel() {
   const [view, setView] = useState<View>("inicio");
   const [now, setNow] = useState(0);
   const [chatWith, setChatWith] = useState<string | null>(null);
+  // "Ver como": o dono confere o painel de cada área.
+  const [como, setComo] = useState<{ role: Role; id: string | null }>({ role: "dono", id: null });
+  const comoRef = useRef(como);
+  const [roster, setRoster] = useState<Roster>({ pros: [], clients: [] });
   const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const count = useRef(-1);
 
@@ -118,6 +135,13 @@ export default function Painel() {
   }, []);
 
   const accept = useCallback((body: Dashboard, quiet = false) => {
+    if (body.viewer?.role === "dono") {
+      setRoster({
+        pros: body.professionals.filter((p) => !p.removedAt).map((p) => ({ id: p.id, name: p.name })),
+        // Assinantes e quem tem conversa aparecem primeiro: dá pra testar mais coisas com eles.
+        clients: [...body.clients].sort((a, b) => Number(body.subscriptions.some((x) => x.clientId === b.id)) - Number(body.subscriptions.some((x) => x.clientId === a.id)) || a.name.localeCompare(b.name, "pt-BR")).slice(0, 60).map((c) => ({ id: c.id, name: c.name })),
+      });
+    }
     const fresh = count.current >= 0 ? (body.messages?.length ?? 0) - count.current : 0;
     count.current = body.messages?.length ?? 0;
     setData(body);
@@ -126,7 +150,8 @@ export default function Painel() {
   }, []);
 
   const load = useCallback(async () => {
-    const res = await fetch("/api/painel", { cache: "no-store" });
+    const c = comoRef.current;
+    const res = await fetch("/api/painel" + (c.role !== "dono" ? `?como=${c.role}&comoId=${encodeURIComponent(c.id ?? "")}` : ""), { cache: "no-store" });
     if (res.status === 401) return setStatus("login");
     const body = await res.json().catch(() => null) as (Dashboard & { error?: string }) | null;
     if (!res.ok || !body) { setError(body?.error ?? "Não foi possível carregar o painel."); return setStatus("erro"); }
@@ -146,7 +171,8 @@ export default function Painel() {
   const act: Act = useCallback(async (payload, success) => {
     setBusy(true);
     try {
-      const res = await fetch("/api/painel", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+      const c = comoRef.current;
+      const res = await fetch("/api/painel", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(c.role !== "dono" ? { ...payload, _como: c.role, _comoId: c.id } : payload) });
       const body = await res.json().catch(() => null) as (Dashboard & { error?: string }) | null;
       if (!res.ok || !body) { say(body?.error ?? "Tente novamente.", true); return false; }
       const manual = ["enviar_mensagem", "nova_campanha", "dados_exemplo", "reiniciar_exemplo"].includes(String(payload.action));
@@ -160,6 +186,11 @@ export default function Painel() {
   }, [accept, say]);
 
   const openChat = (clientId: string) => { setChatWith(clientId); setView("conversas"); };
+  const switchTo = (next: { role: Role; id: string | null }) => {
+    comoRef.current = next; count.current = -1;
+    setComo(next); setView("inicio"); setChatWith(null);
+    load();
+  };
 
   if (status === "carregando") return <Shell><div className="pn-loading"><span className="live-dot" /> Carregando o painel…</div></Shell>;
   if (status === "login") {
@@ -184,30 +215,39 @@ export default function Painel() {
   }
 
   const props = { data, busy, act, now, openChat, setView, say };
-  const replies = data.messages.filter((m) => m.reply && m.repliedAt && now - Date.parse(m.repliedAt) < DAY).length;
+  const role = data.viewer?.role ?? "dono";
+  const viewAs = data.realRole === "dono" ? <ViewAs roster={roster} como={como} onChange={switchTo} /> : null;
+  if (role === "cliente") return <Shell>{viewAs}<ClientApp {...props} /><Toast toast={toast} /></Shell>;
+  const views = VIEWS.filter((v) => v.roles.includes(role));
+  const shown = views.some((v) => v.id === view) ? view : "inicio";
+  const replies = data.messages.filter((m) => (m.reply && m.repliedAt && now - Date.parse(m.repliedAt) < DAY) || (m.kind === "cliente" && now - Date.parse(m.sentAt) < DAY)).length;
+  const me = role === "barbeiro" ? data.professionals.find((p) => p.id === data.viewer.professionalId) : null;
 
   return <Shell>
-    <div className="pn-app">
+    {viewAs}
+    <div className={"pn-app" + (viewAs ? " with-viewas" : "")}>
       <aside className="pn-side">
         <Link href="/" className="pn-logo"><img src="/logo-green.png" alt="Barbermark" width={138} /></Link>
-        <div className="pn-shop"><span className="avatar">{initials(data.shop.name)}</span><div><b>{data.shop.name}</b><small><i className="live-dot" /> WhatsApp conectado</small></div></div>
+        <div className="pn-shop"><span className="avatar">{initials(me?.name ?? data.shop.name)}</span><div><b>{me ? me.name : data.shop.name}</b><small><i className="live-dot" /> {role === "dono" ? "WhatsApp conectado" : `Área: ${ROLE_LABEL[role]}`}</small></div></div>
         <nav aria-label="Seções do painel">
-          {VIEWS.map((v) => <button key={v.id} type="button" className={view === v.id ? "on" : ""} aria-current={view === v.id ? "page" : undefined} onClick={() => setView(v.id)}>
+          {views.map((v) => <button key={v.id} type="button" className={shown === v.id ? "on" : ""} aria-current={shown === v.id ? "page" : undefined} onClick={() => setView(v.id)}>
             <Icon name={v.icon} size={18} /><span className="long">{v.label}</span><span className="short">{v.short}</span>{v.id === "conversas" && replies > 0 && <em>{replies}</em>}
           </button>)}
         </nav>
-        <button type="button" className="pn-run" disabled={busy} onClick={() => act({ action: "rodar_crm" }, "CRM verificado.")}><Icon name="bolt" /> Rodar CRM agora</button>
+        {role !== "barbeiro" && <button type="button" className="pn-run" disabled={busy} onClick={() => act({ action: "rodar_crm" }, "CRM verificado.")}><Icon name="bolt" /> Rodar CRM agora</button>}
         <p className="pn-sim">Modo de teste: as mensagens aparecem aqui como se fossem pelo WhatsApp.</p>
       </aside>
-      <main className={"pn-main" + (view === "conversas" ? " fixed" : "")} key={view}>
-        {data.clients.length === 0 && <Empty busy={busy} act={act} />}
-        {view === "inicio" && <Inicio {...props} />}
-        {view === "agenda" && <Agenda {...props} />}
-        {view === "conversas" && <Conversas {...props} chatWith={chatWith} setChatWith={setChatWith} />}
-        {view === "clientes" && <Clientes {...props} />}
-        {view === "campanhas" && <Campanhas {...props} />}
-        {view === "automacoes" && <Automacoes key={JSON.stringify(data.settings)} {...props} />}
-        {view === "cadastros" && <Cadastros {...props} />}
+      <main className={"pn-main" + (shown === "conversas" ? " fixed" : "")} key={shown + role}>
+        {role === "dono" && data.clients.length === 0 && <Empty busy={busy} act={act} />}
+        {shown === "inicio" && (role === "barbeiro" ? <BarberHome {...props} /> : <Inicio {...props} />)}
+        {shown === "agenda" && <Agenda {...props} />}
+        {shown === "conversas" && <Conversas {...props} chatWith={chatWith} setChatWith={setChatWith} />}
+        {shown === "clientes" && <Clientes {...props} />}
+        {shown === "campanhas" && <Campanhas {...props} />}
+        {shown === "automacoes" && <Automacoes key={JSON.stringify(data.settings)} {...props} />}
+        {shown === "planos" && <Planos {...props} />}
+        {shown === "financeiro" && <Financeiro {...props} />}
+        {shown === "cadastros" && <Cadastros {...props} />}
       </main>
     </div>
     <Toast toast={toast} />
@@ -261,6 +301,7 @@ function Empty({ busy, act }: { busy: boolean; act: Act }) {
 // Início
 // ---------------------------------------------------------------------------
 function Inicio({ data, now, busy, openChat, setView }: Props) {
+  const boss = data.viewer.role === "dono";
   const today = dayKey(now);
   const todays = data.appointments.filter((a) => dayKey(a.startsAt) === today && a.status !== "cancelado");
   const revenue = todays.filter((a) => a.status !== "faltou").reduce((s, a) => s + a.priceCents, 0);
@@ -291,12 +332,14 @@ function Inicio({ data, now, busy, openChat, setView }: Props) {
     </Head>
     <div className="pn-kpis">
       <Kpi icon="calendar" label="Atendimentos hoje" value={String(todays.filter((a) => a.status !== "faltou").length)} note={`${todays.filter((a) => a.status === "concluido").length} concluídos`} />
-      <Kpi icon="money" label="Faturamento previsto" value={money(revenue)} note={`${money(done)} já no caixa`} />
+      {boss
+        ? <Kpi icon="money" label="Faturamento previsto" value={money(revenue)} note={`${money(done)} já no caixa`} />
+        : <Kpi icon="check" label="Confirmados hoje" value={String(todays.filter((a) => a.status === "confirmado").length)} note="pelo WhatsApp ou na recepção" />}
       <Kpi icon="clock" label="Ocupação da agenda" value={`${occupancy}%`} note={`${team.length} barbeiros na equipe`} meter={occupancy} />
       <Kpi icon="chat" label="Mensagens do CRM hoje" value={String(sentToday.length)} note={reminders ? `${Math.round((confirmed / reminders) * 100)}% confirmam pelo WhatsApp` : "Nenhum lembrete ainda"} />
     </div>
-    <div className="pn-grid2">
-      <section className="pn-card glow pn-chart-card">
+    <div className={boss ? "pn-grid2" : "pn-grid1"}>
+      {boss && <section className="pn-card glow pn-chart-card">
         <div className="pn-card-head"><div><small>Faturamento · últimos 14 dias</small><strong>{money(total14)}</strong></div><span className="pn-pill">Atendimentos concluídos</span></div>
         <div className="pn-chart" role="img" aria-label="Faturamento por dia nos últimos 14 dias">
           {perDay.map((v, i) => <div key={days[i]} className={"pn-bar" + (i === 13 ? " today" : "")} title={`${shortDate(days[i] + "T12:00:00" + OFFSET)}: ${money(v)}`}>
@@ -304,7 +347,7 @@ function Inicio({ data, now, busy, openChat, setView }: Props) {
             <small>{i % 2 === 1 ? Number(days[i].slice(8)) : ""}</small>
           </div>)}
         </div>
-      </section>
+      </section>}
       <section className="pn-card glow">
         <div className="pn-card-head"><div><small>Próximos atendimentos</small><strong>{next.length ? `${next.length} na fila` : "Agenda livre"}</strong></div><button type="button" className="pn-link" onClick={() => setView("agenda")}>Ver agenda <Icon name="right" /></button></div>
         <ul className="pn-next">
@@ -368,7 +411,9 @@ function Agenda({ data, now, act, busy, openChat }: Props) {
   const nowMin = minutesOfDay(new Date(now).toISOString());
   const dayRevenue = list.filter((a) => a.status !== "faltou").reduce((s, a) => s + a.priceCents, 0);
   // Quem saiu da equipe só aparece nos dias em que atendeu.
-  const cols = data.professionals.filter((p) => !p.removedAt || list.some((a) => a.professionalId === p.id));
+  const cols = data.viewer.role === "barbeiro"
+    ? data.professionals.filter((p) => p.id === data.viewer.professionalId)
+    : data.professionals.filter((p) => !p.removedAt || list.some((a) => a.professionalId === p.id));
   const closeDraft = useCallback(() => setDraft(null), []);
   const closeOpen = useCallback(() => setOpen(null), []);
 
@@ -388,7 +433,7 @@ function Agenda({ data, now, act, busy, openChat }: Props) {
         <button type="button" className={"mini" + (day === today ? " on" : "")} onClick={() => setDay(today)}>Hoje</button>
         <button type="button" className="pn-icon-btn" aria-label="Próximo dia" onClick={() => setDay(shiftDay(day, 1))}><Icon name="right" size={18} /></button>
       </div>
-      <button type="button" className="cta" onClick={() => setDraft({ professionalId: current(data.professionals)[0]?.id ?? "", time: "10:00" })}><Icon name="plus" /> Novo horário</button>
+      <button type="button" className="cta" onClick={() => setDraft({ professionalId: data.viewer.professionalId ?? current(data.professionals)[0]?.id ?? "", time: "10:00" })}><Icon name="plus" /> Novo horário</button>
     </Head>
     <div className="pn-agenda-sum">
       <span><b>{list.filter((a) => a.status !== "faltou").length}</b> atendimentos</span>
@@ -416,16 +461,22 @@ function Agenda({ data, now, act, busy, openChat }: Props) {
       </div>
     </section>
     {draft && <NewBooking data={data} day={day} draft={draft} busy={busy} act={act} onClose={closeDraft} />}
-    {open && <AppointmentDrawer appt={open} client={data.clients.find((c) => c.id === open.clientId)} busy={busy} act={act} openChat={openChat} onClose={closeOpen} />}
+    {open && <AppointmentDrawer appt={open} data={data} now={now} client={data.clients.find((c) => c.id === open.clientId)} busy={busy} act={act} openChat={openChat} onClose={closeOpen} />}
   </>;
 }
 
-function AppointmentDrawer({ appt, client, busy, act, openChat, onClose }: { appt: Appointment; client?: Client; busy: boolean; act: Act; openChat: (id: string) => void; onClose: () => void }) {
-  const [value, setValue] = useState(appt.priceCents > 0 ? (appt.priceCents / 100).toFixed(2).replace(".", ",") : "");
+function AppointmentDrawer({ appt, data, now, client, busy, act, openChat, onClose }: { appt: Appointment; data: Dashboard; now: number; client?: Client; busy: boolean; act: Act; openChat: (id: string) => void; onClose: () => void }) {
+  const cov = coverage(appt.clientId, appt.serviceId, data.subscriptions, data.plans, data.appointments, now);
+  const suggested = cov && !cov.covered && cov.discountPct && !appt.priceSet ? Math.round(appt.priceCents * (100 - cov.discountPct) / 100) : appt.priceCents;
+  const [value, setValue] = useState(suggested > 0 ? (suggested / 100).toFixed(2).replace(".", ",") : "");
+  const [method, setMethod] = useState<PaymentMethod>(cov?.covered ? "plano" : "pix");
   const cents = toCents(value);
   const bad = Number.isNaN(cents);
   const run = async (payload: Record<string, unknown>, msg: string) => { if (await act(payload, msg)) onClose(); };
   const name = client?.name ?? "Cliente";
+  const photo = parseAttachment(appt.referencePhoto);
+  const usePlan = method === "plano";
+  const canChat = data.viewer.role === "dono" || data.viewer.role === "recepcao";
   return <Drawer title="Atendimento" onClose={onClose}>
     <div className="pn-detail">
       <div className="pn-detail-top"><span className="avatar">{initials(name)}</span><div><b>{name}</b><small>{phoneView(client?.phone ?? "")}</small></div><span className={`tag ${appt.status}`}>{STATUS_LABEL[appt.status]}</span></div>
@@ -433,21 +484,32 @@ function AppointmentDrawer({ appt, client, busy, act, openChat, onClose }: { app
         <dt>Quando</dt><dd>{longDay(dayKey(appt.startsAt))}, {hhmm(appt.startsAt)}</dd>
         <dt>Serviço</dt><dd>{appt.serviceName} · {appt.durationMin} min</dd>
         <dt>Barbeiro</dt><dd>{appt.professionalName}</dd>
+        {cov && <><dt>Plano</dt><dd>{cov.plan.name} · {cov.plan.quantity === null ? "ilimitado" : `restam ${cov.remaining} de ${cov.plan.quantity}`}{!cov.covered && cov.discountPct ? ` · ${cov.discountPct}% de desconto neste serviço` : ""}</dd></>}
+        {appt.paymentMethod && <><dt>Pagamento</dt><dd>{PAYMENT_LABEL[appt.paymentMethod as PaymentMethod] ?? appt.paymentMethod}</dd></>}
       </dl>
-      <div className="pn-value">
-        <label htmlFor="ap-value">Valor do atendimento</label>
-        <div className="pn-money"><span>R$</span><input id="ap-value" inputMode="decimal" placeholder="a combinar" value={value} onChange={(e) => setValue(e.target.value)} /></div>
-        <small>{bad ? "Digite só números, por exemplo 45 ou 45,50." : appt.priceSet ? "Valor definido por quem atendeu." : "Sugestão do serviço. Quem atende pode mudar."}</small>
-        {cents !== null && !bad && cents !== appt.priceCents && <button type="button" className="mini" disabled={busy} onClick={() => run({ action: "valor_agendamento", appointmentId: appt.id, priceCents: cents }, "Valor atualizado.")}>Salvar valor</button>}
-      </div>
+      {photo && <div className="pn-ref"><small>Foto de referência que o cliente mandou</small><AttachmentView a={photo} /></div>}
+      {active(appt) && <>
+        <div className="pn-pay" role="radiogroup" aria-label="Forma de pagamento">
+          {cov?.covered && <button type="button" role="radio" aria-checked={usePlan} className={"pn-chip" + (usePlan ? " on" : "")} onClick={() => setMethod("plano")}>Usar plano</button>}
+          {(["pix", "dinheiro", "credito", "debito"] as PaymentMethod[]).map((m) => <button key={m} type="button" role="radio" aria-checked={method === m} className={"pn-chip" + (method === m ? " on" : "")} onClick={() => setMethod(m)}>{PAYMENT_LABEL[m]}</button>)}
+        </div>
+        {!usePlan && <div className="pn-value">
+          <label htmlFor="ap-value">Valor do atendimento</label>
+          <div className="pn-money"><span>R$</span><input id="ap-value" inputMode="decimal" placeholder="a combinar" value={value} onChange={(e) => setValue(e.target.value)} /></div>
+          <small>{bad ? "Digite só números, por exemplo 45 ou 45,50." : appt.priceSet ? "Valor definido por quem atendeu." : "Sugestão do serviço. Quem atende pode mudar."}</small>
+          {cents !== null && !bad && cents !== appt.priceCents && <button type="button" className="mini" disabled={busy} onClick={() => run({ action: "valor_agendamento", appointmentId: appt.id, priceCents: cents }, "Valor atualizado.")}>Salvar valor</button>}
+        </div>}
+      </>}
       <div className="pn-actions">
         {appt.status === "agendado" && <button type="button" className="cta" disabled={busy} onClick={() => run({ action: "status_agendamento", appointmentId: appt.id, status: "confirmado" }, "Horário confirmado.")}>Confirmar</button>}
-        {active(appt) && <button type="button" className="cta" disabled={busy || bad || cents === null} title={cents === null ? "Digite o valor cobrado" : undefined}
-          onClick={() => run({ action: "status_agendamento", appointmentId: appt.id, status: "concluido", priceCents: cents ?? undefined }, `Atendimento concluído: ${money(cents ?? 0)} no caixa.`)}>
-          Concluir e cobrar {cents !== null && !bad ? money(cents) : ""}</button>}
+        {active(appt) && (usePlan
+          ? <button type="button" className="cta" disabled={busy} onClick={() => run({ action: "status_agendamento", appointmentId: appt.id, status: "concluido", usePlan: true }, `Atendimento concluído pelo plano ${cov?.plan.name ?? ""}.`)}>Concluir pelo plano</button>
+          : <button type="button" className="cta" disabled={busy || bad || cents === null} title={cents === null ? "Digite o valor cobrado" : undefined}
+            onClick={() => run({ action: "status_agendamento", appointmentId: appt.id, status: "concluido", priceCents: cents ?? undefined, paymentMethod: method }, `Atendimento concluído: ${money(cents ?? 0)} no ${PAYMENT_LABEL[method]}.`)}>
+            Concluir e cobrar {cents !== null && !bad ? money(cents) : ""}</button>)}
         {active(appt) && <button type="button" className="mini" disabled={busy} onClick={() => run({ action: "status_agendamento", appointmentId: appt.id, status: "faltou" }, "Marcado como falta.")}>Cliente faltou</button>}
         {active(appt) && <button type="button" className="mini danger" disabled={busy} onClick={() => run({ action: "status_agendamento", appointmentId: appt.id, status: "cancelado" }, "Horário cancelado.")}>Cancelar horário</button>}
-        <button type="button" className="mini" onClick={() => openChat(appt.clientId)}><Icon name="chat" /> Abrir conversa</button>
+        {canChat && <button type="button" className="mini" onClick={() => openChat(appt.clientId)}><Icon name="chat" /> Abrir conversa</button>}
       </div>
     </div>
   </Drawer>;
@@ -509,7 +571,7 @@ function Conversas({ data, now, act, busy, say, chatWith, setChatWith }: Props &
   const shown = all.filter((t) => t.client.name.toLowerCase().includes(query.toLowerCase()));
   // Cliente sem conversa ainda (aberto pela agenda ou pela lista de clientes)
   const list: Thread[] = client && !thread ? [{ client, at: new Date(now).toISOString(), preview: "Nova conversa", kind: "manual", messages: [] }, ...shown] : shown;
-  const pending = thread?.messages.filter((m) => !m.reply).slice(-1)[0];
+  const pending = thread?.messages.filter((m) => !m.reply && m.kind !== "cliente").slice(-1)[0];
   const [adding, setAdding] = useState(false);
   const closeAdding = useCallback(() => setAdding(false), []);
 
@@ -561,7 +623,9 @@ function Conversas({ data, now, act, busy, say, chatWith, setChatWith }: Props &
           </div>
           <div className="pn-chat-body" ref={body}>
             {thread?.messages.map((m) => <div key={m.id} className="pn-msgs">
-              <p className={"msg crm" + (m.attachment ? " media" : "")}>{m.kind !== "manual" && <span className="pn-msg-tag">{KIND_LABEL[m.kind]}</span>}<AttachmentView a={parseAttachment(m.attachment)} />{m.body}<time>{when(m.sentAt, now)}{dayKey(m.sentAt) !== dayKey(now) ? ` ${hhmm(m.sentAt)}` : ""} ✓✓</time></p>
+              {m.kind === "cliente"
+                ? <p className={"msg cliente" + (m.attachment ? " media" : "")}><AttachmentView a={parseAttachment(m.attachment)} />{m.body}<time>{hhmm(m.sentAt)}</time></p>
+                : <p className={"msg crm" + (m.attachment ? " media" : "")}>{m.kind !== "manual" && <span className="pn-msg-tag">{m.kind === "automacao" ? data.rules.find((r) => r.id === m.ruleId)?.name ?? "Automação" : KIND_LABEL[m.kind]}</span>}<AttachmentView a={parseAttachment(m.attachment)} />{m.body}<time>{when(m.sentAt, now)}{dayKey(m.sentAt) !== dayKey(now) ? ` ${hhmm(m.sentAt)}` : ""} ✓✓</time></p>}
               {m.reply && <p className="msg cliente">{m.replyText || REPLY_DEFAULT[m.reply]}<time>{m.repliedAt ? hhmm(m.repliedAt) : ""}</time></p>}
               {m.reply === "confirmar" && m.appointmentId && <p className="msg agenda"><Icon name="calendar" /> Horário confirmado na agenda</p>}
               {m.reply === "cancelar" && m.appointmentId && <p className="msg agenda off"><Icon name="x" /> Horário cancelado e liberado na agenda</p>}
@@ -623,7 +687,7 @@ async function upload(file: File) {
   return { url: body.url, name: body.name ?? file.name, size: body.size ?? file.size, mime: body.mime ?? file.type };
 }
 
-function Composer({ client, busy, act, say, file, setFile }: { client: Client; busy: boolean; act: Act; say: (t: string, bad?: boolean) => void; file: File | null; setFile: (f: File | null) => void }) {
+function Composer({ client, busy, act, say, file, setFile, action = "enviar_mensagem" }: { client: Client; busy: boolean; act: Act; say: (t: string, bad?: boolean) => void; file: File | null; setFile: (f: File | null) => void; action?: string }) {
   const [text, setText] = useState("");
   const [menu, setMenu] = useState<"emoji" | "attach" | null>(null);
   const [sending, setSending] = useState(false);
@@ -653,7 +717,7 @@ function Composer({ client, busy, act, say, file, setFile }: { client: Client; b
         const up = await upload(file);
         att = { type: kindOf(up.mime || file.type), ...up };
       }
-      if (await act({ action: "enviar_mensagem", clientId: client.id, body, attachment: att })) {
+      if (await act({ action, clientId: client.id, body, attachment: att })) {
         setText(""); setFile(null);
         if (box.current) box.current.style.height = "";
       }
@@ -687,7 +751,7 @@ function Composer({ client, busy, act, say, file, setFile }: { client: Client; b
         setSending(true);
         try {
           const up = await upload(f);
-          await act({ action: "enviar_mensagem", clientId: client.id, body: "", attachment: { type: "audio", ...up, duration: Math.max(1, Math.round(secs)) } });
+          await act({ action, clientId: client.id, body: "", attachment: { type: "audio", ...up, duration: Math.max(1, Math.round(secs)) } });
         } catch (e) {
           say(e instanceof Error ? e.message : "Não foi possível enviar o áudio.", true);
         } finally {
@@ -788,7 +852,7 @@ function Clientes({ data, busy, act, now, openChat }: Props) {
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const form = e.currentTarget;
-    const ok = await act({ action: "novo_cliente", name: field(e, "name"), phone: field(e, "phone"), birthday: field(e, "birthday"), consent: new FormData(form).get("consent") === "on" }, "Cliente cadastrado.");
+    const ok = await act({ action: "novo_cliente", name: field(e, "name"), phone: field(e, "phone"), birthday: field(e, "birthday"), email: field(e, "email"), consent: new FormData(form).get("consent") === "on" }, "Cliente cadastrado.");
     if (ok) setAdding(false);
   }
   return <>
@@ -825,6 +889,7 @@ function Clientes({ data, busy, act, now, openChat }: Props) {
         <label>Nome<input id="nc-name" name="name" required maxLength={120} /></label>
         <label>WhatsApp com DDD<input id="nc-phone" name="phone" required inputMode="tel" placeholder="(11) 99999-9999" /></label>
         <label>Data de nascimento (opcional)<input id="nc-birthday" type="date" name="birthday" /></label>
+        <label>E-mail para a área do cliente (opcional)<input id="nc-email" type="email" name="email" maxLength={200} /></label>
         <label className="pn-check"><input id="nc-consent" type="checkbox" name="consent" defaultChecked /> O cliente autorizou receber mensagens da barbearia pelo WhatsApp</label>
         <button className="cta" disabled={busy}>Cadastrar cliente</button>
       </form>
@@ -839,7 +904,10 @@ function Campanhas({ data, busy, act, now }: Props) {
   const [segment, setSegment] = useState<Segment>("inativos");
   const [message, setMessage] = useState("Oi, {nome}! Essa semana o corte + barba sai por R$ 65 na {barbearia}. Quer garantir seu horário?");
   const [name, setName] = useState("Promoção da semana");
-  const reach = useMemo(() => segmentClients(segment, data.clients, data.appointments as unknown as EngineAppointment[], new Date(now), TZ).filter(canContact), [segment, data, now]);
+  const reach = useMemo(() => {
+    const subscribers = new Set(data.subscriptions.filter((x) => x.status !== "cancelado").map((x) => x.clientId));
+    return segmentClients(segment, data.clients, data.appointments as unknown as EngineAppointment[], new Date(now), TZ, subscribers).filter(canContact);
+  }, [segment, data, now]);
   const sample = reach[0]?.name ?? "Cliente";
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -890,7 +958,7 @@ function Automacoes({ data, busy, act }: Props) {
   const sample = { nome: "Caio", barbearia: data.shop!.name, horario: "15:30", servico: "Corte + barba", profissional: "Lucas", desconto: form.birthdayDiscount };
   const sent = (k: string) => data.messages.filter((m) => m.kind === k).length;
   const changed = JSON.stringify(form) !== JSON.stringify(data.settings);
-  return <form onSubmit={(e) => { e.preventDefault(); act({ action: "salvar_config", ...form }, "Automações salvas."); }}>
+  return <><form onSubmit={(e) => { e.preventDefault(); act({ action: "salvar_config", ...form }, "Automações salvas."); }}>
     <Head eyebrow="CRM" title="Automações">
       <button className="cta" disabled={busy || !changed}>{changed ? "Salvar alterações" : "Tudo salvo"}</button>
     </Head>
@@ -915,7 +983,7 @@ function Automacoes({ data, busy, act }: Props) {
       </Rule>
     </div>
     <p className="pn-muted small">Palavras que viram dados do cliente: {"{nome}"}, {"{barbearia}"}, {"{horario}"}, {"{servico}"}, {"{profissional}"} e {"{desconto}"}. Só recebe quem autorizou.</p>
-  </form>;
+  </form><CustomRules data={data} busy={busy} act={act} /></>;
 }
 
 function Rule({ n, trigger, title, on, toggle, sent, preview, children }: { n: string; trigger: string; title: string; on: boolean; toggle: (v: boolean) => void; sent: number; preview: string; children: ReactNode }) {
@@ -941,6 +1009,8 @@ function Cadastros({ data, busy, act }: Props) {
   const oldServices = data.services.filter((x) => x.removedAt);
   const oldTeam = data.professionals.filter((x) => x.removedAt);
   const [confirm, setConfirm] = useState<string | null>(null);
+  const [pro, setPro] = useState<Professional | null>(null);
+  const closePro = () => setPro(null);
   return <>
     <Head eyebrow="Cadastros" title="Serviços e equipe" />
     <div className="pn-grid2">
@@ -972,7 +1042,8 @@ function Cadastros({ data, busy, act }: Props) {
         <div className="pn-card-head"><div><small>{team.length} barbeiros</small><strong>Equipe</strong></div></div>
         <ul className="pn-services">{team.map((p) => {
           const done = data.appointments.filter((a) => a.professionalId === p.id && a.status === "concluido").length;
-          return <li key={p.id}><span className="avatar sm">{initials(p.name)}</span><div><b>{p.name}</b><small>{done} atendimentos concluídos</small></div>
+          return <li key={p.id}><span className="avatar sm">{initials(p.name)}</span><div><b>{p.name}</b><small>{done} atendimentos · comissão {p.commissionPct ?? 40}%{p.email ? ` · entra com ${p.email}` : ""}</small></div>
+            <button type="button" className="pn-icon-btn sm" aria-label={`Editar ${p.name}`} title="Comissão e login" onClick={() => setPro(p)}><Icon name="edit" /></button>
             {confirm === p.id
               ? <span className="pn-actions"><button type="button" className="mini danger" disabled={busy} onClick={async () => { if (await act({ action: "remover_profissional", professionalId: p.id }, `${p.name} saiu da equipe. O histórico continua.`)) setConfirm(null); }}>Remover</button><button type="button" className="mini" onClick={() => setConfirm(null)}>Não</button></span>
               : <button type="button" className="pn-icon-btn sm" aria-label={`Remover ${p.name} da equipe`} title="Remover da equipe" onClick={() => setConfirm(p.id)}><Icon name="x" /></button>}
@@ -990,7 +1061,31 @@ function Cadastros({ data, busy, act }: Props) {
         </form>
       </section>
     </div>
+    <section className="pn-card glow">
+      <div className="pn-card-head"><div><small>Quem atende o balcão</small><strong>Recepção</strong></div></div>
+      <p className="pn-muted small">A recepção vê agenda, clientes, conversas, campanhas e planos. Não vê o financeiro e não mexe em equipe, serviços e automações.</p>
+      <ul className="pn-services">{data.members.map((m) => <li key={m.id}><span className="avatar sm">{initials(m.name)}</span><div><b>{m.name}</b><small>entra com {m.email}</small></div>
+        <button type="button" className="mini danger" disabled={busy} onClick={() => act({ action: "remover_membro", memberId: m.id }, `${m.name} não acessa mais o painel.`)}>Remover</button></li>)}</ul>
+      <form className="pn-form pn-inline-form" onSubmit={async (e) => { e.preventDefault(); const form = e.currentTarget; if (await act({ action: "convidar_recepcao", name: field(e, "name"), email: field(e, "email") }, "Acesso da recepção criado.")) form.reset(); }}>
+        <div className="pn-pair">
+          <label>Nome<input id="mb-name" name="name" required maxLength={80} /></label>
+          <label>E-mail de login<input id="mb-email" name="email" type="email" required maxLength={200} /></label>
+        </div>
+        <button className="cta" disabled={busy}><Icon name="plus" /> Dar acesso à recepção</button>
+      </form>
+    </section>
     <Reset busy={busy} act={act} />
+    {pro && <Drawer title={pro.name} onClose={closePro}>
+      <form className="pn-form" onSubmit={async (e) => {
+        e.preventDefault();
+        if (await act({ action: "equipe_barbeiro", professionalId: pro.id, commissionPct: Number(field(e, "pct")), email: field(e, "email") }, `${pro.name} atualizado.`)) setPro(null);
+      }}>
+        <label>Comissão sobre o valor cobrado (%)<input id="pe-pct" name="pct" type="number" min={0} max={100} defaultValue={pro.commissionPct ?? 40} required /></label>
+        <label>E-mail de login na área do barbeiro<input id="pe-email" name="email" type="email" maxLength={200} defaultValue={pro.email ?? ""} placeholder="opcional" /></label>
+        <p className="pn-muted small">Com o e-mail, {pro.name} entra no painel e vê só a própria agenda, os próprios atendimentos e a comissão.</p>
+        <button className="cta" disabled={busy}>Salvar</button>
+      </form>
+    </Drawer>}
   </>;
 }
 
@@ -1002,4 +1097,499 @@ function Reset({ busy, act }: { busy: boolean; act: Act }) {
       ? <div className="pn-actions"><button type="button" className="mini danger" disabled={busy} onClick={async () => { if (await act({ action: "reiniciar_exemplo" }, "Exemplo completo carregado.")) setSure(false); }}>{busy ? "Carregando…" : "Sim, apagar tudo"}</button><button type="button" className="mini" onClick={() => setSure(false)}>Cancelar</button></div>
       : <button type="button" className="mini" onClick={() => setSure(true)}>Apagar tudo e carregar o exemplo</button>}
   </section>;
+}
+
+// ---------------------------------------------------------------------------
+// "Ver como": o dono confere o que cada área enxerga
+// ---------------------------------------------------------------------------
+type Roster = { pros: { id: string; name: string }[]; clients: { id: string; name: string }[] };
+function ViewAs({ roster, como, onChange }: { roster: Roster; como: { role: Role; id: string | null }; onChange: (c: { role: Role; id: string | null }) => void }) {
+  const pick = (role: Role) => {
+    if (role === "barbeiro") onChange({ role, id: roster.pros[0]?.id ?? null });
+    else if (role === "cliente") onChange({ role, id: roster.clients[0]?.id ?? null });
+    else onChange({ role, id: null });
+  };
+  return <div className="pn-viewas" role="toolbar" aria-label="Ver o painel como">
+    <span><Icon name="eye" /> Ver como</span>
+    {(["dono", "recepcao", "barbeiro", "cliente"] as Role[]).map((r) => <button key={r} type="button" className={"pn-chip" + (como.role === r ? " on" : "")} onClick={() => pick(r)}>{ROLE_LABEL[r]}</button>)}
+    {como.role === "barbeiro" && <select id="va-pro" aria-label="Qual barbeiro" value={como.id ?? ""} onChange={(e) => onChange({ role: "barbeiro", id: e.target.value })}>{roster.pros.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select>}
+    {como.role === "cliente" && <select id="va-client" aria-label="Qual cliente" value={como.id ?? ""} onChange={(e) => onChange({ role: "cliente", id: e.target.value })}>{roster.clients.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select>}
+  </div>;
+}
+
+// ---------------------------------------------------------------------------
+// Área do barbeiro
+// ---------------------------------------------------------------------------
+function BarberHome({ data, now, busy, act, openChat }: Props) {
+  const me = data.professionals.find((p) => p.id === data.viewer.professionalId);
+  const today = dayKey(now);
+  const month = today.slice(0, 7);
+  const mine = data.appointments;
+  const todays = mine.filter((a) => dayKey(a.startsAt) === today && a.status !== "cancelado");
+  const doneMonth = mine.filter((a) => a.status === "concluido" && dayKey(a.startsAt).slice(0, 7) === month);
+  const billed = doneMonth.reduce((s, a) => s + a.priceCents, 0);
+  const pct = me?.commissionPct ?? 0;
+  const next = mine.filter((a) => active(a) && Date.parse(a.startsAt) + a.durationMin * 60_000 > now).slice(0, 8);
+  const name = (id: string) => data.clients.find((c) => c.id === id)?.name ?? "Cliente";
+  const [open, setOpen] = useState<Appointment | null>(null);
+  const close = useCallback(() => setOpen(null), []);
+  return <>
+    <Head eyebrow={longDay(today)} title={<>Bom trabalho, <em>{me?.name ?? "barbeiro"}</em>.</>} />
+    <div className="pn-kpis">
+      <Kpi icon="calendar" label="Seus atendimentos hoje" value={String(todays.filter((a) => a.status !== "faltou").length)} note={`${todays.filter((a) => a.status === "concluido").length} concluídos`} />
+      <Kpi icon="money" label="Você atendeu no mês" value={money(billed)} note={`${doneMonth.length} atendimentos`} />
+      <Kpi icon="card" label={`Sua comissão (${pct}%)`} value={money(Math.round(billed * pct / 100))} note="sobre o valor cobrado" />
+      <Kpi icon="clock" label="Próximo cliente" value={next[0] ? hhmm(next[0].startsAt) : "—"} note={next[0] ? `${name(next[0].clientId)} · ${next[0].serviceName}` : "Agenda livre"} />
+    </div>
+    <section className="pn-card glow">
+      <div className="pn-card-head"><div><small>Sua fila</small><strong>Próximos atendimentos</strong></div></div>
+      <ul className="pn-next">
+        {next.map((a) => <li key={a.id}>
+          <span className="pn-time">{dayKey(a.startsAt) === today ? hhmm(a.startsAt) : `${shortDate(a.startsAt)} ${hhmm(a.startsAt)}`}</span>
+          <div><b>{name(a.clientId)}</b><small>{a.serviceName}{a.referencePhoto ? " · tem foto de referência" : ""}</small></div>
+          <button type="button" className="mini" onClick={() => setOpen(a)}>Abrir</button>
+        </li>)}
+        {!next.length && <li className="pn-muted">Nenhum horário marcado com você.</li>}
+      </ul>
+    </section>
+    {open && <AppointmentDrawer appt={open} data={data} now={now} client={data.clients.find((c) => c.id === open.clientId)} busy={busy} act={act} openChat={openChat} onClose={close} />}
+  </>;
+}
+
+// ---------------------------------------------------------------------------
+// Planos (clube de assinatura)
+// ---------------------------------------------------------------------------
+function Planos({ data, now, busy, act }: Props) {
+  const boss = data.viewer.role === "dono";
+  const plans = current(data.plans);
+  const [editing, setEditing] = useState<Plan | "novo" | null>(null);
+  const [adding, setAdding] = useState(false);
+  const closeEdit = useCallback(() => setEditing(null), []);
+  const closeAdd = useCallback(() => setAdding(false), []);
+  const subs = data.subscriptions.filter((x) => x.status !== "cancelado");
+  const late = subs.filter((x) => subStatus(x, now) === "atrasado");
+  const mrr = subs.reduce((s, x) => s + (data.plans.find((p) => p.id === x.planId)?.priceCents ?? 0), 0);
+  const name = (id: string) => data.clients.find((c) => c.id === id)?.name ?? "Cliente";
+  const svcName = (id: string) => data.services.find((x) => x.id === id)?.name ?? "";
+  return <>
+    <Head eyebrow="Clube de assinatura" title="Planos">
+      <button type="button" className="mini" onClick={() => setAdding(true)}><Icon name="plus" /> Nova assinatura</button>
+      {boss && <button type="button" className="cta" onClick={() => setEditing("novo")}><Icon name="plus" /> Novo plano</button>}
+    </Head>
+    <div className="pn-kpis three">
+      <Kpi icon="users" label="Assinantes" value={String(subs.length)} note={`${subs.length - late.length} em dia`} />
+      {boss && <Kpi icon="money" label="Receita recorrente" value={money(mrr)} note="por mês, se todos pagarem" />}
+      <Kpi icon="clock" label="Pagamentos atrasados" value={String(late.length)} note={late.length ? "o plano fica parado até pagar" : "tudo em dia"} />
+    </div>
+    <div className="pn-plans">
+      {plans.map((p) => {
+        const count = subs.filter((x) => x.planId === p.id).length;
+        return <article key={p.id} className="pn-card pn-plan glow">
+          <div className="pn-plan-top"><b>{p.name}</b>{boss && <button type="button" className="pn-icon-btn sm" aria-label={`Editar ${p.name}`} onClick={() => setEditing(p)}><Icon name="edit" /></button>}</div>
+          <strong>{money(p.priceCents)}<small>/mês</small></strong>
+          {p.description && <p className="pn-muted small">{p.description}</p>}
+          <ul>
+            <li><Icon name="check" /> {p.quantity === null ? "Ilimitado" : `${p.quantity} por mês`}: {p.serviceIds.map(svcName).filter(Boolean).join(", ")}</li>
+            {p.discountPct > 0 && <li><Icon name="check" /> {p.discountPct}% de desconto nos outros serviços</li>}
+          </ul>
+          <span className="pn-pill">{count} assinante{count === 1 ? "" : "s"}</span>
+        </article>;
+      })}
+      {!plans.length && <p className="pn-muted">Nenhum plano ainda.{boss ? " Crie o primeiro no botão “Novo plano”." : ""}</p>}
+    </div>
+    <section className="pn-card glow">
+      <div className="pn-card-head"><div><small>Quem assina</small><strong>Assinantes</strong></div></div>
+      <ul className="pn-next">
+        {subs.sort((a, b) => a.renewsAt.localeCompare(b.renewsAt)).map((x) => {
+          const plan = data.plans.find((p) => p.id === x.planId);
+          const used = planUsage(x, data.appointments);
+          const st = subStatus(x, now);
+          return <li key={x.id}>
+            <span className="avatar sm">{initials(name(x.clientId))}</span>
+            <div><b>{name(x.clientId)}</b><small>{x.planName} · usou {used}{plan?.quantity ? ` de ${plan.quantity}` : ""} no mês · {st === "atrasado" ? `venceu em ${shortDate(x.renewsAt)}` : `renova em ${shortDate(x.renewsAt)}`}</small></div>
+            <span className={"tag " + (st === "atrasado" ? "cancelado" : "confirmado")}>{st === "atrasado" ? "Atrasado" : "Em dia"}</span>
+            <button type="button" className="mini" disabled={busy} onClick={() => act({ action: "registrar_pagamento", subscriptionId: x.id }, `Pagamento registrado. Próximo: ${shortDate(new Date(Date.parse(x.renewsAt) + 30 * DAY).toISOString())}.`)}>Registrar pagamento</button>
+            <button type="button" className="mini danger" disabled={busy} onClick={() => act({ action: "cancelar_assinatura", subscriptionId: x.id }, "Assinatura cancelada.")}>Cancelar</button>
+          </li>;
+        })}
+        {!subs.length && <li className="pn-muted">Ninguém assina ainda.</li>}
+      </ul>
+    </section>
+    {editing && <PlanForm data={data} plan={editing === "novo" ? null : editing} busy={busy} act={act} onClose={closeEdit} />}
+    {adding && <Drawer title="Nova assinatura" onClose={closeAdd}>
+      <form className="pn-form" onSubmit={async (e) => { e.preventDefault(); if (await act({ action: "assinar_plano", clientId: field(e, "clientId"), planId: field(e, "planId") }, "Assinatura criada.")) setAdding(false); }}>
+        <label>Cliente<select id="ns-client" name="clientId" required>{[...data.clients].sort((a, b) => a.name.localeCompare(b.name, "pt-BR")).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
+        <label>Plano<select id="ns-plan" name="planId" required>{plans.map((p) => <option key={p.id} value={p.id}>{p.name} · {money(p.priceCents)}/mês</option>)}</select></label>
+        <p className="pn-muted small">Conta como pago hoje. A próxima cobrança fica para daqui a um mês.</p>
+        <button className="cta" disabled={busy || !plans.length}>Criar assinatura</button>
+      </form>
+    </Drawer>}
+  </>;
+}
+
+function PlanForm({ data, plan, busy, act, onClose }: { data: Dashboard; plan: Plan | null; busy: boolean; act: Act; onClose: () => void }) {
+  const [unlimited, setUnlimited] = useState(plan ? plan.quantity === null : false);
+  async function submit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const f = new FormData(e.currentTarget);
+    const price = toCents(String(f.get("price") ?? ""));
+    if (price === null || Number.isNaN(price)) return;
+    const payload = {
+      action: plan ? "editar_plano" : "novo_plano", ...(plan ? { planId: plan.id } : {}),
+      name: String(f.get("name")).trim(), description: String(f.get("description") ?? "").trim(), priceCents: price,
+      serviceIds: f.getAll("services").map(String), quantity: unlimited ? null : Number(f.get("quantity")), discountPct: Number(f.get("discount") || 0),
+    };
+    if (await act(payload, plan ? "Plano atualizado." : "Plano criado.")) onClose();
+  }
+  return <Drawer title={plan ? "Editar plano" : "Novo plano"} onClose={onClose}>
+    <form className="pn-form" onSubmit={submit}>
+      <label>Nome do plano<input id="pl-name" name="name" required maxLength={80} defaultValue={plan?.name} placeholder="Ex.: Plano Corte" /></label>
+      <label>Descrição (opcional)<input id="pl-desc" name="description" maxLength={200} defaultValue={plan?.description ?? ""} placeholder="Ex.: 4 cortes por mês" /></label>
+      <label>Preço por mês<div className="pn-money"><span>R$</span><input id="pl-price" name="price" required inputMode="decimal" defaultValue={plan ? (plan.priceCents / 100).toFixed(2).replace(".", ",") : ""} pattern="[0-9.]*([,][0-9]{1,2})?" /></div></label>
+      <fieldset className="pn-fieldset"><legend>Serviços incluídos</legend>
+        {current(data.services).map((s) => <label key={s.id} className="pn-check"><input type="checkbox" name="services" value={s.id} defaultChecked={plan?.serviceIds.includes(s.id)} /> {s.name}</label>)}
+      </fieldset>
+      <label className="pn-check"><input id="pl-unl" type="checkbox" checked={unlimited} onChange={(e) => setUnlimited(e.target.checked)} /> Ilimitado</label>
+      <div className="pn-pair">
+        {!unlimited && <label>Usos por mês<input id="pl-qty" name="quantity" type="number" min={1} max={100} defaultValue={plan?.quantity ?? 4} required /></label>}
+        <label>Desconto no resto (%)<input id="pl-disc" name="discount" type="number" min={0} max={100} defaultValue={plan?.discountPct ?? 10} /></label>
+      </div>
+      <button className="cta" disabled={busy}>{plan ? "Salvar plano" : "Criar plano"}</button>
+      {plan && <button type="button" className="mini danger" disabled={busy} onClick={async () => { if (await act({ action: "remover_plano", planId: plan.id }, "Plano tirado do cardápio. Quem assina continua até cancelar.")) onClose(); }}>Tirar o plano do cardápio</button>}
+    </form>
+  </Drawer>;
+}
+
+// ---------------------------------------------------------------------------
+// Financeiro (só o dono)
+// ---------------------------------------------------------------------------
+function Financeiro({ data, now }: Props) {
+  const [period, setPeriod] = useState<"hoje" | "7d" | "mes">("mes");
+  const today = dayKey(now);
+  const inPeriod = (iso: string) => {
+    const k = dayKey(iso);
+    if (period === "hoje") return k === today;
+    if (period === "7d") return k > shiftDay(today, -7) && k <= today;
+    return k.slice(0, 7) === today.slice(0, 7) && k <= today;
+  };
+  const done = data.appointments.filter((a) => a.status === "concluido" && inPeriod(a.startsAt));
+  const services = done.reduce((s, a) => s + a.priceCents, 0);
+  const paidPlans = data.subscriptions.filter((x) => x.lastPaidAt && inPeriod(x.lastPaidAt));
+  const plansIn = paidPlans.reduce((s, x) => s + (data.plans.find((p) => p.id === x.planId)?.priceCents ?? 0), 0);
+  const paying = done.filter((a) => a.paymentMethod !== "plano");
+  const byMethod = (["pix", "credito", "debito", "dinheiro"] as PaymentMethod[]).map((m) => ({ m, v: paying.filter((a) => (a.paymentMethod ?? "pix") === m).reduce((s, a) => s + a.priceCents, 0) }));
+  const maxMethod = Math.max(1, ...byMethod.map((x) => x.v));
+  const pros = data.professionals.filter((p) => !p.removedAt || done.some((a) => a.professionalId === p.id)).map((p) => {
+    const mine = done.filter((a) => a.professionalId === p.id);
+    const total = mine.reduce((s, a) => s + a.priceCents, 0);
+    return { p, count: mine.length, plan: mine.filter((a) => a.paymentMethod === "plano").length, total, commission: Math.round(total * (p.commissionPct ?? 0) / 100) };
+  });
+  const commissions = pros.reduce((s, x) => s + x.commission, 0);
+  return <>
+    <Head eyebrow="Caixa e resultados" title="Financeiro">
+      <div className="pn-seg" role="radiogroup" aria-label="Período">
+        {([["hoje", "Hoje"], ["7d", "7 dias"], ["mes", "Este mês"]] as const).map(([v, l]) => <button key={v} type="button" role="radio" aria-checked={period === v} className={"pn-chip" + (period === v ? " on" : "")} onClick={() => setPeriod(v)}>{l}</button>)}
+      </div>
+    </Head>
+    <div className="pn-kpis">
+      <Kpi icon="money" label="Entrou no caixa" value={money(services + plansIn)} note={`${money(services)} em atendimentos + ${money(plansIn)} em planos`} />
+      <Kpi icon="calendar" label="Atendimentos" value={String(done.length)} note={`${done.filter((a) => a.paymentMethod === "plano").length} pelo plano`} />
+      <Kpi icon="chart" label="Ticket médio" value={money(paying.length ? Math.round(services / paying.length) : 0)} note="dos atendimentos pagos" />
+      <Kpi icon="users" label="Comissões a pagar" value={money(commissions)} note={`sobra ${money(services + plansIn - commissions)}`} />
+    </div>
+    <div className="pn-grid2">
+      <section className="pn-card glow">
+        <div className="pn-card-head"><div><small>Como pagaram</small><strong>Formas de pagamento</strong></div></div>
+        <ul className="pn-bars">{byMethod.map(({ m, v }) => <li key={m}><span>{PAYMENT_LABEL[m]}</span><i><b style={{ width: `${(v / maxMethod) * 100}%` }} /></i><strong>{money(v)}</strong></li>)}</ul>
+      </section>
+      <section className="pn-card glow">
+        <div className="pn-card-head"><div><small>Por barbeiro</small><strong>Produção e comissão</strong></div></div>
+        <ul className="pn-next">{pros.map(({ p, count, plan, total, commission }) => <li key={p.id}>
+          <span className="avatar sm">{initials(p.name)}</span>
+          <div><b>{p.name}</b><small>{count} atendimentos{plan ? ` (${plan} pelo plano)` : ""} · comissão {p.commissionPct ?? 0}%</small></div>
+          <span className="pn-fin"><b>{money(total)}</b><small>comissão {money(commission)}</small></span>
+        </li>)}</ul>
+      </section>
+    </div>
+  </>;
+}
+
+// ---------------------------------------------------------------------------
+// Área do cliente (celular primeiro)
+// ---------------------------------------------------------------------------
+type ClientTab = "inicio" | "marcar" | "horarios" | "planos" | "conversa";
+function ClientApp(props: Props) {
+  const { data, now, busy, act } = props;
+  const [tab, setTab] = useState<ClientTab>("inicio");
+  const me = data.clients[0];
+  if (!me) return <section className="pn-card pn-narrow"><h1>Cliente não encontrado.</h1></section>;
+  const mine = data.appointments.filter((a) => a.clientId === me.id);
+  const upcoming = mine.filter((a) => active(a) && Date.parse(a.startsAt) > now).sort((a, b) => a.startsAt.localeCompare(b.startsAt));
+  const sub = data.subscriptions.find((x) => x.status !== "cancelado");
+  const plan = sub ? data.plans.find((p) => p.id === sub.planId) : null;
+  const used = sub ? planUsage(sub, data.appointments) : 0;
+  const tabs: { id: ClientTab; label: string; icon: IconName }[] = [
+    { id: "inicio", label: "Início", icon: "home" }, { id: "marcar", label: "Marcar", icon: "plus" },
+    { id: "horarios", label: "Horários", icon: "calendar" }, { id: "planos", label: "Planos", icon: "card" }, { id: "conversa", label: "Conversa", icon: "chat" },
+  ];
+  const cancel = (a: Appointment) => act({ action: "cancelar_meu_horario", appointmentId: a.id }, "Horário cancelado.");
+  return <div className="cl-app">
+    <header className="cl-head">
+      <img src="/logo-green.png" alt="Barbermark" width={120} />
+      <span>{data.shop!.name}</span>
+    </header>
+    <main className={"cl-main" + (tab === "conversa" ? " fixed" : "")} key={tab}>
+      {tab === "inicio" && <>
+        <h1>Olá, <em>{firstName(me.name)}</em>!</h1>
+        {upcoming[0] ? <section className="pn-card glow cl-next">
+          <small>Seu próximo horário</small>
+          <strong>{longDay(dayKey(upcoming[0].startsAt))}, {hhmm(upcoming[0].startsAt)}</strong>
+          <span>{upcoming[0].serviceName} com {upcoming[0].professionalName}</span>
+          <span className={"tag " + upcoming[0].status}>{STATUS_LABEL[upcoming[0].status]}</span>
+        </section> : <section className="pn-card glow cl-next"><small>Nenhum horário marcado</small><strong>Bora dar um trato?</strong><button type="button" className="cta" onClick={() => setTab("marcar")}>Marcar horário</button></section>}
+        {sub && plan && <section className="pn-card glow cl-plan">
+          <small>Seu plano</small><strong>{plan.name}</strong>
+          {plan.quantity !== null ? <><div className="pn-meter"><i style={{ width: `${Math.min(100, (used / plan.quantity) * 100)}%` }} /></div><span>Usou {used} de {plan.quantity} este mês</span></> : <span>Ilimitado · usou {used} este mês</span>}
+          <span className={"tag " + (subStatus(sub, now) === "atrasado" ? "cancelado" : "confirmado")}>{subStatus(sub, now) === "atrasado" ? `Pagamento atrasado desde ${shortDate(sub.renewsAt)}` : `Renova em ${shortDate(sub.renewsAt)}`}</span>
+        </section>}
+        <div className="cl-quick">
+          <button type="button" onClick={() => setTab("marcar")}><Icon name="plus" size={20} />Marcar horário</button>
+          <button type="button" onClick={() => setTab("conversa")}><Icon name="chat" size={20} />Falar com a barbearia</button>
+          <button type="button" onClick={() => setTab("planos")}><Icon name="card" size={20} />Planos</button>
+        </div>
+      </>}
+      {tab === "marcar" && <ClientBooking {...props} me={me} onDone={() => setTab("horarios")} />}
+      {tab === "horarios" && <>
+        <h1>Seus horários</h1>
+        <ul className="cl-list">
+          {upcoming.map((a) => <li key={a.id} className="pn-card">
+            <div><b>{longDay(dayKey(a.startsAt))}, {hhmm(a.startsAt)}</b><small>{a.serviceName} com {a.professionalName}</small></div>
+            <span className={"tag " + a.status}>{STATUS_LABEL[a.status]}</span>
+            <button type="button" className="mini danger" disabled={busy} onClick={() => cancel(a)}>Cancelar</button>
+          </li>)}
+          {!upcoming.length && <li className="pn-muted">Nenhum horário marcado.</li>}
+        </ul>
+        <h2 className="cl-sub">Histórico</h2>
+        <ul className="cl-list">{mine.filter((a) => !upcoming.includes(a)).slice(-10).reverse().map((a) => <li key={a.id} className="pn-card">
+          <div><b>{shortDate(a.startsAt)} · {a.serviceName}</b><small>{a.professionalName}{a.paymentMethod === "plano" ? " · pelo plano" : ""}</small></div>
+          <span className={"tag " + a.status}>{STATUS_LABEL[a.status]}</span>
+        </li>)}</ul>
+      </>}
+      {tab === "planos" && <>
+        <h1>Planos da barbearia</h1>
+        <div className="pn-plans">{data.plans.map((p) => {
+          const mineNow = sub?.planId === p.id;
+          return <article key={p.id} className="pn-card pn-plan glow">
+            <div className="pn-plan-top"><b>{p.name}</b>{mineNow && <span className="tag confirmado">Seu plano</span>}</div>
+            <strong>{money(p.priceCents)}<small>/mês</small></strong>
+            {p.description && <p className="pn-muted small">{p.description}</p>}
+            <ul>
+              <li><Icon name="check" /> {p.quantity === null ? "Ilimitado" : `${p.quantity} por mês`}: {p.serviceIds.map((id) => data.services.find((s) => s.id === id)?.name).filter(Boolean).join(", ")}</li>
+              {p.discountPct > 0 && <li><Icon name="check" /> {p.discountPct}% de desconto nos outros serviços</li>}
+            </ul>
+            {!sub && <button type="button" className="cta" disabled={busy} onClick={() => act({ action: "assinar_plano", planId: p.id }, `Pronto! Você assinou o ${p.name}. O pagamento é feito na barbearia.`)}>Assinar</button>}
+          </article>;
+        })}</div>
+        {!data.plans.length && <p className="pn-muted">A barbearia ainda não tem planos.</p>}
+      </>}
+      {tab === "conversa" && <ClientChat {...props} me={me} />}
+    </main>
+    <nav className="cl-tabs" aria-label="Seções">
+      {tabs.map((t) => <button key={t.id} type="button" className={tab === t.id ? "on" : ""} aria-current={tab === t.id ? "page" : undefined} onClick={() => setTab(t.id)}><Icon name={t.icon} size={20} /><span>{t.label}</span></button>)}
+    </nav>
+  </div>;
+}
+
+function ClientBooking({ data, now, busy, act, say, me, onDone }: Props & { me: Client; onDone: () => void }) {
+  const services = current(data.services);
+  const pros = current(data.professionals);
+  const [serviceId, setServiceId] = useState<string | null>(null);
+  const [proId, setProId] = useState<string>("qualquer");
+  const [day, setDay] = useState(dayKey(now));
+  const [slot, setSlot] = useState<{ time: string; proId: string } | null>(null);
+  const [photo, setPhoto] = useState<File | null>(null);
+  const [sending, setSending] = useState(false);
+  const service = services.find((s) => s.id === serviceId);
+  const days = Array.from({ length: 7 }, (_, i) => shiftDay(dayKey(now), i));
+  // Horários livres do barbeiro escolhido (ou de qualquer um, pegando o primeiro livre).
+  const seen = new Map<string, string>();
+  if (service) {
+    for (const p of proId === "qualquer" ? pros : pros.filter((x) => x.id === proId)) {
+      for (const t of freeSlots(day, service.durationMin, p.id, data.appointments, now)) if (!seen.has(t)) seen.set(t, p.id);
+    }
+  }
+  const slots = [...seen.entries()].sort().map(([time, pid]) => ({ time, proId: pid }));
+  const cov = service ? coverage(me.id, service.id, data.subscriptions, data.plans, data.appointments, now) : null;
+  async function confirm() {
+    if (!service || !slot) return;
+    setSending(true);
+    try {
+      let referencePhoto: Record<string, unknown> | undefined;
+      if (photo) { const up = await upload(photo); referencePhoto = { type: "image", ...up }; }
+      const ok = await act({ action: "novo_agendamento", clientId: me.id, serviceId: service.id, professionalId: slot.proId, startsAt: new Date(`${day}T${slot.time}:00${OFFSET}`).toISOString(), referencePhoto },
+        `Horário marcado: ${longDay(day)}, ${slot.time}.`);
+      if (ok) onDone();
+    } catch (e) {
+      say(e instanceof Error ? e.message : "Não foi possível marcar.", true);
+    } finally {
+      setSending(false);
+    }
+  }
+  return <>
+    <h1>Marcar horário</h1>
+    <h2 className="cl-sub">1. Serviço</h2>
+    <div className="cl-options">{services.map((s) => {
+      const c = coverage(me.id, s.id, data.subscriptions, data.plans, data.appointments, now);
+      return <button key={s.id} type="button" className={"cl-option" + (serviceId === s.id ? " on" : "")} onClick={() => { setServiceId(s.id); setSlot(null); }}>
+        <b>{s.name}</b><small>{s.durationMin} min · {c?.covered ? "no seu plano" : priceLabel(c?.discountPct ? Math.round(s.priceCents * (100 - c.discountPct) / 100) : s.priceCents)}</small>
+      </button>;
+    })}</div>
+    {service && <>
+      <h2 className="cl-sub">2. Barbeiro</h2>
+      <div className="cl-options row">
+        <button type="button" className={"cl-option" + (proId === "qualquer" ? " on" : "")} onClick={() => { setProId("qualquer"); setSlot(null); }}><b>Qualquer um</b><small>o primeiro livre</small></button>
+        {pros.map((p) => <button key={p.id} type="button" className={"cl-option" + (proId === p.id ? " on" : "")} onClick={() => { setProId(p.id); setSlot(null); }}><span className="avatar sm">{initials(p.name)}</span><b>{p.name}</b></button>)}
+      </div>
+      <h2 className="cl-sub">3. Dia e hora</h2>
+      <div className="cl-days">{days.map((d) => <button key={d} type="button" className={"cl-day" + (day === d ? " on" : "")} onClick={() => { setDay(d); setSlot(null); }}>
+        <small>{new Date(`${d}T12:00:00${OFFSET}`).toLocaleDateString("pt-BR", { timeZone: TZ, weekday: "short" }).replace(".", "")}</small><b>{d.slice(8)}</b>
+      </button>)}</div>
+      <div className="cl-slots">{slots.map((x) => <button key={x.time} type="button" className={"pn-chip" + (slot?.time === x.time ? " on" : "")} onClick={() => setSlot(x)}>{x.time}</button>)}</div>
+      {!slots.length && <p className="pn-muted">Sem horários livres nesse dia. Tente outro dia ou outro barbeiro.</p>}
+    </>}
+    {slot && service && <section className="pn-card glow cl-confirm">
+      <h2 className="cl-sub">4. Foto de referência (opcional)</h2>
+      <label className="cl-photo">
+        <input type="file" accept="image/*" onChange={(e) => setPhoto(e.target.files?.[0] ?? null)} />
+        <Icon name="camera" size={20} /> {photo ? photo.name : "Anexar foto do corte ou do risquinho"}
+      </label>
+      <p><b>{service.name}</b> com {pros.find((p) => p.id === slot.proId)?.name} · {longDay(day)}, {slot.time}{cov?.covered ? " · no seu plano" : ""}</p>
+      <button type="button" className="cta" disabled={busy || sending} onClick={confirm}>{sending ? "Marcando…" : "Confirmar horário"}</button>
+    </section>}
+  </>;
+}
+
+function ClientChat({ data, now, busy, act, say, me }: Props & { me: Client }) {
+  const msgs = [...data.messages].sort((a, b) => a.sentAt.localeCompare(b.sentAt));
+  const body = useRef<HTMLDivElement>(null);
+  const [file, setFile] = useState<File | null>(null);
+  useEffect(() => { body.current?.scrollTo({ top: body.current.scrollHeight }); }, [msgs.length]);
+  return <section className="pn-card pn-chat cl-chat">
+    <div className="pn-chat-top"><span className="avatar">{initials(data.shop!.name)}</span><div><b>{data.shop!.name}</b><small>Resposta pelo WhatsApp da barbearia</small></div></div>
+    <div className="pn-chat-body" ref={body}>
+      {msgs.map((m) => <div key={m.id} className="pn-msgs">
+        {m.kind === "cliente"
+          ? <p className={"msg crm" + (m.attachment ? " media" : "")}><AttachmentView a={parseAttachment(m.attachment)} />{m.body}<time>{when(m.sentAt, now)} ✓✓</time></p>
+          : <p className={"msg cliente" + (m.attachment ? " media" : "")}><AttachmentView a={parseAttachment(m.attachment)} />{m.body}<time>{when(m.sentAt, now)}</time></p>}
+        {m.reply && <p className="msg crm">{m.replyText || REPLY_DEFAULT[m.reply]}<time>{m.repliedAt ? hhmm(m.repliedAt) : ""}</time></p>}
+      </div>)}
+      {!msgs.length && <p className="pn-muted center">Mande uma mensagem para a barbearia.</p>}
+    </div>
+    <Composer client={me} busy={busy} act={act} say={say} file={file} setFile={setFile} action="mensagem_cliente" />
+  </section>;
+}
+
+// ---------------------------------------------------------------------------
+// Automações criadas pela barbearia
+// ---------------------------------------------------------------------------
+type RuleDraft = Omit<RuleRow, "id"> & { id?: string };
+const RULE_MODELS: RuleDraft[] = [
+  { name: "Avaliação do atendimento", trigger: "apos_atendimento", offset: 1, serviceId: null, professionalId: null, enabled: true,
+    message: "Oi, {nome}! O que achou do seu {servico} com o {profissional}? Responda com uma nota de 1 a 5 ⭐" },
+  { name: "Lembrete na véspera", trigger: "antes_horario", offset: 24, serviceId: null, professionalId: null, enabled: true,
+    message: "Oi, {nome}! Amanhã às {horario} tem {servico} com o {profissional}. Te esperamos!" },
+  { name: "Remarcar quem faltou", trigger: "faltou", offset: 2, serviceId: null, professionalId: null, enabled: true,
+    message: "Oi, {nome}! Sentimos sua falta hoje. Quer remarcar seu {servico}? É só responder aqui." },
+  { name: "Boas-vindas", trigger: "primeira_visita", offset: 1, serviceId: null, professionalId: null, enabled: true,
+    message: "{nome}, valeu por conhecer a {barbearia}! Salva nosso número: é por aqui que você marca seus horários." },
+  { name: "Sumiu há 45 dias", trigger: "sem_visita", offset: 45, serviceId: null, professionalId: null, enabled: true,
+    message: "Oi, {nome}! Faz tempo que você não aparece. Que tal voltar essa semana? Temos horários livres." },
+  { name: "Aniversário chegando", trigger: "antes_aniversario", offset: 3, serviceId: null, professionalId: null, enabled: true,
+    message: "{nome}, seu aniversário é dia {data}! Já garante o corte pra chegar no estilo 🎉" },
+  { name: "Plano vencendo", trigger: "plano_vencendo", offset: 3, serviceId: null, professionalId: null, enabled: true,
+    message: "Oi, {nome}! Seu {plano} renova em {data}. Pode deixar o pagamento em dia pelo Pix 😉" },
+];
+const RULE_VARS: Record<RuleTrigger, string[]> = {
+  apos_atendimento: ["nome", "servico", "profissional", "data", "barbearia"],
+  antes_horario: ["nome", "servico", "profissional", "horario", "data", "barbearia"],
+  faltou: ["nome", "servico", "profissional", "data", "barbearia"],
+  sem_visita: ["nome", "servico", "data", "barbearia"],
+  primeira_visita: ["nome", "barbearia"],
+  antes_aniversario: ["nome", "data", "barbearia"],
+  plano_vencendo: ["nome", "plano", "data", "barbearia"],
+};
+const ruleWhen = (r: { trigger: RuleTrigger; offset: number }) => {
+  const label = TRIGGERS[r.trigger].label;
+  return `${r.offset} ${r.offset === 1 ? label.replace(/^dias/, "dia").replace(/^horas/, "hora") : label}`;
+};
+
+function CustomRules({ data, busy, act }: { data: Dashboard; busy: boolean; act: Act }) {
+  const [draft, setDraft] = useState<RuleDraft | null>(null);
+  const close = useCallback(() => setDraft(null), []);
+  const sent = (id: string) => data.messages.filter((m) => m.ruleId === id).length;
+  const svc = (id: string | null) => (id ? data.services.find((s) => s.id === id)?.name : null);
+  const pro = (id: string | null) => (id ? data.professionals.find((p) => p.id === id)?.name : null);
+  return <>
+    <header className="pn-head pn-head-sub"><div><span className="eyebrow">Do seu jeito</span><h2>Suas automações</h2></div>
+      <button type="button" className="cta" onClick={() => setDraft({ ...RULE_MODELS[0], name: "", message: "" })}><Icon name="plus" /> Nova automação</button></header>
+    <div className="pn-rules-list">
+      {data.rules.map((r) => <article key={r.id} className={"pn-card pn-myrule glow" + (r.enabled ? "" : " off")}>
+        <div className="pn-myrule-top">
+          <span className="pn-kpi-icon"><Icon name="bolt" size={18} /></span>
+          <div><b>{r.name}</b><small>{ruleWhen(r)}{svc(r.serviceId) ? ` · só ${svc(r.serviceId)}` : ""}{pro(r.professionalId) ? ` · só com ${pro(r.professionalId)}` : ""}</small></div>
+          <label className="pn-switch"><input type="checkbox" checked={r.enabled} disabled={busy} onChange={(e) => act({ action: "editar_regra", ruleId: r.id, ...r, enabled: e.target.checked }, e.target.checked ? `${r.name} ligada.` : `${r.name} desligada.`)} /><i /><span className="sr">{r.enabled ? "Ligada" : "Desligada"}</span></label>
+        </div>
+        <p className="msg crm">{r.message}</p>
+        <div className="pn-actions"><small className="pn-muted">{sent(r.id)} enviada{sent(r.id) === 1 ? "" : "s"}</small>
+          <button type="button" className="mini" onClick={() => setDraft(r)}><Icon name="edit" /> Editar</button>
+          <button type="button" className="mini danger" disabled={busy} onClick={() => act({ action: "remover_regra", ruleId: r.id }, "Automação apagada.")}>Apagar</button></div>
+      </article>)}
+      {!data.rules.length && <p className="pn-muted">Nenhuma automação sua ainda. Comece por um modelo abaixo.</p>}
+    </div>
+    <section className="pn-card pn-models">
+      <div className="pn-card-head"><div><small>Comece por um modelo</small><strong>Ideias que funcionam em barbearia</strong></div></div>
+      <div className="pn-model-grid">{RULE_MODELS.map((m) => <button key={m.name} type="button" className="pn-model" onClick={() => setDraft(m)}>
+        <b>{m.name}</b><small>{ruleWhen(m)}</small>
+      </button>)}</div>
+    </section>
+    {draft && <RuleForm data={data} draft={draft} busy={busy} act={act} onClose={close} />}
+  </>;
+}
+
+function RuleForm({ data, draft, busy, act, onClose }: { data: Dashboard; draft: RuleDraft; busy: boolean; act: Act; onClose: () => void }) {
+  const [r, setR] = useState<RuleDraft>(draft);
+  const set = <K extends keyof RuleDraft>(k: K, v: RuleDraft[K]) => setR((x) => ({ ...x, [k]: v }));
+  const meta = TRIGGERS[r.trigger];
+  const filters = meta.usesAppointment || r.trigger === "sem_visita" || r.trigger === "primeira_visita";
+  const sample = { nome: "Caio", barbearia: data.shop!.name, servico: data.services[0]?.name ?? "Corte", profissional: data.professionals[0]?.name ?? "Lucas", data: "18/03", horario: "15:30", plano: data.plans[0]?.name ?? "Plano Corte" };
+  const box = useRef<HTMLTextAreaElement>(null);
+  const addVar = (v: string) => { set("message", `${r.message}{${v}}`); box.current?.focus(); };
+  async function submit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const payload = { action: r.id ? "editar_regra" : "nova_regra", ...(r.id ? { ruleId: r.id } : {}), name: r.name, trigger: r.trigger, offset: r.offset,
+      serviceId: filters ? r.serviceId : null, professionalId: filters ? r.professionalId : null, message: r.message, enabled: r.enabled };
+    if (await act(payload, r.id ? "Automação salva." : "Automação criada. Ela já está trabalhando.")) onClose();
+  }
+  return <Drawer title={r.id ? "Editar automação" : "Nova automação"} onClose={onClose}>
+    <form className="pn-form" onSubmit={submit}>
+      <label>Nome<input id="rl-name" required maxLength={80} value={r.name} onChange={(e) => set("name", e.target.value)} placeholder="Ex.: Hora da hidratação" /></label>
+      <div className="pn-when">
+        <span>Quando</span>
+        <input id="rl-offset" type="number" min={0} max={365} value={r.offset} onChange={(e) => set("offset", Number(e.target.value))} aria-label="Quantidade" />
+        <select id="rl-trigger" value={r.trigger} onChange={(e) => set("trigger", e.target.value as RuleTrigger)} aria-label="Gatilho">
+          {(Object.keys(TRIGGERS) as RuleTrigger[]).map((t) => <option key={t} value={t}>{TRIGGERS[t].label}</option>)}
+        </select>
+      </div>
+      {filters && <div className="pn-pair">
+        <label>Só para o serviço<select id="rl-service" value={r.serviceId ?? ""} onChange={(e) => set("serviceId", e.target.value || null)}><option value="">Qualquer serviço</option>{current(data.services).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></label>
+        <label>Só com o barbeiro<select id="rl-pro" value={r.professionalId ?? ""} onChange={(e) => set("professionalId", e.target.value || null)}><option value="">Qualquer barbeiro</option>{current(data.professionals).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
+      </div>}
+      <label>Mensagem pelo WhatsApp<textarea ref={box} id="rl-message" rows={4} required maxLength={1000} value={r.message} onChange={(e) => set("message", e.target.value)} placeholder="Oi, {nome}! …" /></label>
+      <div className="pn-vars"><small>Inserir:</small>{RULE_VARS[r.trigger].map((v) => <button key={v} type="button" className="pn-chip" onClick={() => addVar(v)}>{`{${v}}`}</button>)}</div>
+      <div className="pn-rule-preview"><small>Prévia</small><p className="msg crm">{render(r.message || "…", sample)}<time>✓✓</time></p></div>
+      <label className="pn-check"><input id="rl-enabled" type="checkbox" checked={r.enabled} onChange={(e) => set("enabled", e.target.checked)} /> Ligada (começa a enviar assim que salvar)</label>
+      <p className="pn-muted small">Só recebe quem autorizou mensagens. Cada cliente recebe no máximo uma vez por atendimento ou ocasião.</p>
+      <button className="cta" disabled={busy}>{r.id ? "Salvar automação" : "Criar automação"}</button>
+    </form>
+  </Drawer>;
 }

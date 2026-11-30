@@ -1,18 +1,25 @@
 // Dados de exemplo para conhecer o painel: 3 barbeiros, 16 clientes, histórico
 // de 3 meses, agenda de hoje e amanhã cheia e conversas já acontecendo.
 // Função pura: quem chama grava as linhas no banco (servidor ou link de teste).
-import { DEFAULT_TEMPLATES, render, type AppointmentStatus, type MessageKind } from "./engine";
+import { addMonth } from "./access";
+import { DEFAULT_TEMPLATES, render, type AppointmentStatus, type MessageKind, type RuleTrigger } from "./engine";
 
 export type DemoData = {
   services: { id: string; name: string; durationMin: number; priceCents: number }[];
-  professionals: { id: string; name: string }[];
+  professionals: { id: string; name: string; commissionPct: number }[];
   clients: { id: string; name: string; phone: string; birthday: string | null; consent: boolean }[];
-  appointments: { id: string; clientId: string; serviceId: string; professionalId: string; startsAt: string; status: AppointmentStatus }[];
+  appointments: {
+    id: string; clientId: string; serviceId: string; professionalId: string; startsAt: string; status: AppointmentStatus;
+    paymentMethod?: string | null; subscriptionId?: string | null; priceCents?: number | null;
+  }[];
   messages: {
     id: string; clientId: string; kind: MessageKind; dedupeKey: string; appointmentId: string | null; campaignId: string | null;
     body: string; sentAt: string; reply: string | null; replyText: string | null; repliedAt: string | null;
   }[];
   campaigns: { id: string; name: string; message: string; segment: string; sentAt: string; recipients: number; createdAt: string }[];
+  plans: { id: string; name: string; description: string; priceCents: number; serviceIds: string; quantity: number | null; discountPct: number; createdAt: string }[];
+  subscriptions: { id: string; clientId: string; planId: string; startedAt: string; renewsAt: string; lastPaidAt: string | null; status: string }[];
+  rules: { id: string; name: string; trigger: RuleTrigger; offset: number; serviceId: string | null; professionalId: string | null; message: string; enabled: boolean; createdAt: string }[];
 };
 
 const MIN = 60_000;
@@ -35,7 +42,7 @@ export function buildDemo(now: Date, uuid: () => string, shopName: string): Demo
     selagem: { id: uuid(), name: "Selagem", durationMin: 60, priceCents: 9000 },
   };
   type SvcKey = keyof typeof svc;
-  const pro = { caio: { id: uuid(), name: "Caio" }, lucas: { id: uuid(), name: "Lucas" }, rafael: { id: uuid(), name: "Rafael" } };
+  const pro = { caio: { id: uuid(), name: "Caio", commissionPct: 50 }, lucas: { id: uuid(), name: "Lucas", commissionPct: 40 }, rafael: { id: uuid(), name: "Rafael", commissionPct: 40 } };
   type ProKey = keyof typeof pro;
 
   // [nome, telefone, aniversário, autorizou, ritmo de retorno em dias]
@@ -174,8 +181,57 @@ export function buildDemo(now: Date, uuid: () => string, shopName: string): Demo
   });
   const campaigns = [{ id: campaignId, name: "Combo de sexta", message: campaignText, segment: "todos", sentAt: wesAgo(6, "11:00"), recipients: targets.length, createdAt: wesAgo(6, "11:00") }];
 
+  // Forma de pagamento dos atendimentos concluídos.
+  const methods = ["pix", "pix", "credito", "dinheiro", "debito", "pix", "credito"];
+  appointments.forEach((a, i) => { if (a.status === "concluido") a.paymentMethod = methods[i % methods.length]; });
+
+  // Planos (clube de assinatura) e assinantes.
+  const created = at(-120, "10:00");
+  const planCorte = { id: uuid(), name: "Plano Corte", description: "4 cortes por mês e 10% nos outros serviços", priceCents: 11990, serviceIds: JSON.stringify([svc.corte.id]), quantity: 4, discountPct: 10, createdAt: created };
+  const planClube = { id: uuid(), name: "Clube Ilimitado", description: "Corte e barba à vontade, 15% no resto", priceCents: 19900, serviceIds: JSON.stringify([svc.corte.id, svc.barba.id, svc.combo.id]), quantity: null, discountPct: 15, createdAt: created };
+  const renew = (days: number) => new Date(now.getTime() + days * DAY).toISOString();
+  const subs = [
+    { who: "Thiago", plan: planCorte, renewsIn: 10 },
+    { who: "Gustavo", plan: planClube, renewsIn: 20 },
+    { who: "Leonardo", plan: planCorte, renewsIn: 2 },
+    { who: "Diego", plan: planClube, renewsIn: -3 },
+    { who: "Henrique", plan: planCorte, renewsIn: 16 },
+  ].map(({ who, plan, renewsIn }) => {
+    const renewsAt = renew(renewsIn);
+    return { id: uuid(), clientId: C(who).id, planId: plan.id, startedAt: addMonth(renewsAt, -3), renewsAt, lastPaidAt: renewsIn > 0 ? addMonth(renewsAt, -1) : addMonth(renewsAt, -1), status: "ativo" };
+  });
+  // Atendimentos de assinantes dentro do ciclo entram no plano.
+  for (const sub of subs) {
+    const plan = sub.planId === planCorte.id ? planCorte : planClube;
+    const included: string[] = JSON.parse(plan.serviceIds);
+    const cycleStart = Date.parse(addMonth(sub.renewsAt, -1));
+    let used = 0;
+    for (const a of appointments) {
+      if (a.clientId !== sub.clientId || !included.includes(a.serviceId) || a.status === "cancelado" || a.status === "faltou") continue;
+      const t = Date.parse(a.startsAt);
+      if (t < cycleStart || t >= Date.parse(sub.renewsAt)) continue;
+      if (plan.quantity !== null && used >= plan.quantity) break;
+      used++;
+      a.subscriptionId = sub.id; a.priceCents = 0;
+      if (a.status === "concluido") a.paymentMethod = "plano";
+    }
+  }
+
+  // Automações criadas pela barbearia (exemplos).
+  const rules: DemoData["rules"] = [
+    { id: uuid(), name: "Hora da hidratação", trigger: "apos_atendimento", offset: 15, serviceId: svc.selagem.id, professionalId: null, enabled: true, createdAt: created,
+      message: "Oi, {nome}! Já faz 15 dias da sua selagem. Que tal uma hidratação para manter o resultado?" },
+    { id: uuid(), name: "Remarcar quem faltou", trigger: "faltou", offset: 2, serviceId: null, professionalId: null, enabled: true, createdAt: created,
+      message: "Oi, {nome}! Sentimos sua falta hoje. Quer remarcar seu {servico}? É só responder aqui." },
+    { id: uuid(), name: "Plano vencendo", trigger: "plano_vencendo", offset: 3, serviceId: null, professionalId: null, enabled: true, createdAt: created,
+      message: "Oi, {nome}! Seu {plano} renova em {data}. Pode deixar o pagamento em dia pelo Pix 😉" },
+    { id: uuid(), name: "Avaliação do atendimento", trigger: "apos_atendimento", offset: 1, serviceId: null, professionalId: null, enabled: false, createdAt: created,
+      message: "Oi, {nome}! O que achou do seu {servico} com o {profissional}? Responda com uma nota de 1 a 5." },
+  ];
+
   return {
     services: Object.values(svc), professionals: Object.values(pro),
     clients, appointments, messages, campaigns,
+    plans: [planCorte, planClube], subscriptions: subs, rules,
   };
 }

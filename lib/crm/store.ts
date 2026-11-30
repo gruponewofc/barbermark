@@ -1,14 +1,15 @@
 // Acesso ao banco (D1) para o painel e o CRM. Toda função recebe o shopId
 // e filtra por ele: uma barbearia nunca enxerga dados de outra.
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull } from "drizzle-orm";
 import type { getDb } from "../../db";
 import {
-  appointments, barbershops, campaigns, clients, crmMessages, crmSettings, professionals, services,
+  appointments, barbershops, campaigns, clients, crmMessages, crmRules, crmSettings, members, plans, professionals, services, subscriptions,
 } from "../../db/schema";
+import { subStatus, type Viewer } from "./access";
 import { buildDemo } from "./demo";
 import {
-  DEFAULT_TEMPLATES, planAutomations, planCampaign, returnInfo,
-  type Appointment, type AppointmentStatus, type PlannedMessage, type Segment, type Settings, type Shop,
+  DEFAULT_TEMPLATES, planAutomations, planCampaign, planRules, returnInfo,
+  type Appointment, type AppointmentStatus, type PlannedMessage, type Rule, type Segment, type Settings, type Shop,
 } from "./engine";
 
 type Db = ReturnType<typeof getDb>;
@@ -18,6 +19,26 @@ export const uuid = () => crypto.randomUUID();
 export async function getShopForUser(db: Db, userId: string) {
   const [shop] = await db.select().from(barbershops).where(eq(barbershops.ownerUserId, userId)).limit(1);
   return shop ?? null;
+}
+
+/**
+ * Descobre a barbearia e a área de quem entrou: dono (criou a barbearia),
+ * recepção (convidada por e-mail), barbeiro (e-mail no cadastro da equipe)
+ * ou cliente (e-mail no cadastro do cliente).
+ */
+export async function resolveAccess(db: Db, userId: string, email: string | null): Promise<{ shop: Shop; viewer: Viewer } | null> {
+  const own = await getShopForUser(db, userId);
+  if (own) return { shop: own, viewer: { role: "dono" } };
+  const mail = email?.trim().toLowerCase();
+  if (!mail) return null;
+  const byShop = async (shopId: string) => (await db.select().from(barbershops).where(eq(barbershops.id, shopId)).limit(1))[0];
+  const [member] = await db.select().from(members).where(eq(members.email, mail)).limit(1);
+  if (member) return { shop: await byShop(member.shopId), viewer: { role: "recepcao" } };
+  const [pro] = await db.select().from(professionals).where(and(eq(professionals.email, mail), isNull(professionals.removedAt))).limit(1);
+  if (pro) return { shop: await byShop(pro.shopId), viewer: { role: "barbeiro", professionalId: pro.id } };
+  const [client] = await db.select().from(clients).where(eq(clients.email, mail)).limit(1);
+  if (client) return { shop: await byShop(client.shopId), viewer: { role: "cliente", clientId: client.id } };
+  return null;
 }
 
 export async function createShop(db: Db, userId: string, name: string) {
@@ -48,6 +69,7 @@ async function loadAppointments(db: Db, shopId: string) {
       serviceId: appointments.serviceId, professionalId: appointments.professionalId,
       serviceName: services.name, durationMin: services.durationMin, suggestedCents: services.priceCents,
       chargedCents: appointments.priceCents, professionalName: professionals.name,
+      paymentMethod: appointments.paymentMethod, subscriptionId: appointments.subscriptionId, referencePhoto: appointments.referencePhoto,
     })
     .from(appointments)
     .innerJoin(services, eq(services.id, appointments.serviceId))
@@ -75,7 +97,7 @@ async function deliver(db: Db, shopId: string, planned: PlannedMessage[], now: D
   const sentAt = now.toISOString();
   const inserts = planned.map((m) => db.insert(crmMessages).values({
     id: uuid(), shopId, clientId: m.clientId, kind: m.kind, dedupeKey: m.dedupeKey,
-    appointmentId: m.appointmentId ?? null, campaignId: m.campaignId ?? null,
+    appointmentId: m.appointmentId ?? null, campaignId: m.campaignId ?? null, ruleId: m.ruleId ?? null,
     body: m.body, channel: "simulado", status: "enviada", sentAt,
   }).onConflictDoNothing().returning({ id: crmMessages.id }));
   const results = await db.batch(inserts as [typeof inserts[number], ...typeof inserts]);
@@ -93,8 +115,28 @@ async function engineInput(db: Db, shop: Shop, now: Date) {
 
 /** Roda as automações de uma barbearia. Seguro para chamar a qualquer momento e quantas vezes for preciso. */
 export async function runAutomations(db: Db, shop: Shop, now = new Date()) {
-  const [settings, input] = await Promise.all([getSettings(db, shop.id), engineInput(db, shop, now)]);
-  return deliver(db, shop.id, planAutomations({ ...input, settings }), now);
+  const [settings, input, rules, subs] = await Promise.all([getSettings(db, shop.id), engineInput(db, shop, now), loadRules(db, shop.id), loadSubscriptions(db, shop.id)]);
+  const planned = [
+    ...planAutomations({ ...input, settings }),
+    ...planRules({ ...input, rules, subscriptions: subs.map((x) => ({ ...x, status: subStatus(x, now.getTime()) })) }),
+  ];
+  return deliver(db, shop.id, planned, now);
+}
+
+async function loadRules(db: Db, shopId: string): Promise<Rule[]> {
+  const rows = await db.select().from(crmRules).where(eq(crmRules.shopId, shopId)).orderBy(crmRules.createdAt);
+  return rows.map((r) => ({ ...r, trigger: r.trigger as Rule["trigger"] }));
+}
+
+async function loadPlans(db: Db, shopId: string) {
+  const rows = await db.select().from(plans).where(eq(plans.shopId, shopId)).orderBy(plans.priceCents);
+  return rows.map((p) => ({ ...p, serviceIds: JSON.parse(p.serviceIds) as string[] }));
+}
+
+async function loadSubscriptions(db: Db, shopId: string) {
+  const rows = await db.select({ sub: subscriptions, planName: plans.name }).from(subscriptions)
+    .innerJoin(plans, eq(plans.id, subscriptions.planId)).where(eq(subscriptions.shopId, shopId));
+  return rows.map((r) => ({ ...r.sub, planName: r.planName }));
 }
 
 export async function runAllShops(db: Db, now = new Date()) {
@@ -107,7 +149,9 @@ export async function runAllShops(db: Db, now = new Date()) {
 export async function sendCampaign(db: Db, shop: Shop, data: { name: string; message: string; segment: Segment }, now = new Date()) {
   const id = uuid();
   await db.insert(campaigns).values({ id, shopId: shop.id, ...data, createdAt: now.toISOString() });
-  const planned = planCampaign({ id, message: data.message, segment: data.segment }, await engineInput(db, shop, now));
+  const subs = await loadSubscriptions(db, shop.id);
+  const subscriberIds = new Set(subs.filter((x) => subStatus(x, now.getTime()) !== "cancelado").map((x) => x.clientId));
+  const planned = planCampaign({ id, message: data.message, segment: data.segment }, { ...(await engineInput(db, shop, now)), subscriberIds });
   const sent = await deliver(db, shop.id, planned, now);
   await db.update(campaigns).set({ sentAt: now.toISOString(), recipients: sent })
     .where(and(eq(campaigns.id, id), eq(campaigns.shopId, shop.id)));
@@ -145,7 +189,7 @@ export async function applyReply(db: Db, shopId: string, messageId: string, repl
 
 /** Tudo o que o painel mostra. */
 export async function loadDashboard(db: Db, shop: Shop, now = new Date()) {
-  const [settings, clientRows, serviceRows, professionalRows, appts, messages, campaignRows] = await Promise.all([
+  const [settings, clientRows, serviceRows, professionalRows, appts, messages, campaignRows, planRows, subRows, ruleRows, memberRows] = await Promise.all([
     getSettings(db, shop.id),
     db.select().from(clients).where(eq(clients.shopId, shop.id)).orderBy(clients.name),
     db.select().from(services).where(eq(services.shopId, shop.id)).orderBy(services.name),
@@ -153,6 +197,10 @@ export async function loadDashboard(db: Db, shop: Shop, now = new Date()) {
     loadAppointments(db, shop.id),
     db.select().from(crmMessages).where(eq(crmMessages.shopId, shop.id)).orderBy(desc(crmMessages.sentAt)).limit(200),
     db.select().from(campaigns).where(eq(campaigns.shopId, shop.id)).orderBy(desc(campaigns.createdAt)).limit(50),
+    loadPlans(db, shop.id),
+    loadSubscriptions(db, shop.id),
+    loadRules(db, shop.id),
+    db.select().from(members).where(eq(members.shopId, shop.id)),
   ]);
   const clientsView = clientRows.map((c) => {
     const visits = appts.filter((a) => a.clientId === c.id && a.status === "concluido");
@@ -165,7 +213,10 @@ export async function loadDashboard(db: Db, shop: Shop, now = new Date()) {
       returnDueAt: info?.dueAt.toISOString() ?? null,
     };
   });
-  return { shop, settings, clients: clientsView, services: serviceRows, professionals: professionalRows, appointments: appts, messages, campaigns: campaignRows };
+  return {
+    shop, settings, clients: clientsView, services: serviceRows, professionals: professionalRows, appointments: appts, messages, campaigns: campaignRows,
+    plans: planRows, subscriptions: subRows, rules: ruleRows, members: memberRows,
+  };
 }
 
 /** Dados de exemplo para conhecer o painel. Só cria se a barbearia ainda não tem clientes. */
@@ -175,17 +226,23 @@ export async function seedDemo(db: Db, shop: Shop, now = new Date()) {
   const d = buildDemo(now, uuid, shop.name);
   const created = now.toISOString();
   const shopId = shop.id;
-  const chunks = <T,>(rows: T[], size = 20) => Array.from({ length: Math.ceil(rows.length / size) }, (_, i) => rows.slice(i * size, i * size + size));
-  await db.batch([
-    db.insert(services).values(d.services.map((r) => ({ ...r, shopId }))),
-    db.insert(professionals).values(d.professionals.map((r) => ({ ...r, shopId }))),
-    db.insert(clients).values(d.clients.map((r) => ({ ...r, shopId, createdAt: created }))),
-  ]);
-  for (const rows of chunks(d.appointments)) await db.insert(appointments).values(rows.map((r) => ({ ...r, shopId, createdAt: created })));
-  for (const rows of chunks(d.campaigns)) await db.insert(campaigns).values(rows.map((r) => ({ ...r, shopId })));
-  for (const rows of chunks(d.messages)) {
-    await db.insert(crmMessages).values(rows.map((r) => ({ ...r, id: uuid(), shopId, channel: "simulado", status: "enviada" })));
-  }
+  // O D1 aceita até 100 valores por comando: grava em lotes que respeitam esse limite.
+  const insertMany = async <T extends Record<string, unknown>>(table: Parameters<typeof db.insert>[0], rows: T[]) => {
+    if (!rows.length) return;
+    const size = Math.max(1, Math.floor(99 / Object.keys(rows[0]).length));
+    for (let i = 0; i < rows.length; i += size) await db.insert(table).values(rows.slice(i, i + size) as never);
+  };
+  await insertMany(services, d.services.map((r) => ({ ...r, shopId })));
+  await insertMany(professionals, d.professionals.map((r) => ({ ...r, shopId })));
+  await insertMany(clients, d.clients.map((r) => ({ ...r, shopId, createdAt: created })));
+  await insertMany(appointments, d.appointments.map((r) => ({
+    ...r, paymentMethod: r.paymentMethod ?? null, subscriptionId: r.subscriptionId ?? null, priceCents: r.priceCents ?? null, shopId, createdAt: created,
+  })));
+  await insertMany(campaigns, d.campaigns.map((r) => ({ ...r, shopId })));
+  await insertMany(crmMessages, d.messages.map((r) => ({ ...r, id: uuid(), shopId, channel: "simulado", status: "enviada" })));
+  await insertMany(plans, d.plans.map((r) => ({ ...r, shopId })));
+  await insertMany(subscriptions, d.subscriptions.map((r) => ({ ...r, shopId })));
+  await insertMany(crmRules, d.rules.map((r) => ({ ...r, shopId })));
   return true;
 }
 
@@ -193,6 +250,9 @@ export async function seedDemo(db: Db, shop: Shop, now = new Date()) {
 export async function resetWithDemo(db: Db, shop: Shop, now = new Date()) {
   await db.batch([
     db.delete(crmMessages).where(eq(crmMessages.shopId, shop.id)),
+    db.delete(subscriptions).where(eq(subscriptions.shopId, shop.id)),
+    db.delete(plans).where(eq(plans.shopId, shop.id)),
+    db.delete(crmRules).where(eq(crmRules.shopId, shop.id)),
     db.delete(appointments).where(eq(appointments.shopId, shop.id)),
     db.delete(campaigns).where(eq(campaigns.shopId, shop.id)),
     db.delete(clients).where(eq(clients.shopId, shop.id)),
@@ -202,13 +262,13 @@ export async function resetWithDemo(db: Db, shop: Shop, now = new Date()) {
   return seedDemo(db, shop, now);
 }
 
-/** Mensagem escrita pela barbearia numa conversa. */
-export async function sendManual(db: Db, shopId: string, clientId: string, body: string, now = new Date(), attachment: string | null = null) {
+/** Mensagem escrita pela barbearia (manual) ou pelo cliente (cliente) numa conversa. */
+export async function sendManual(db: Db, shopId: string, clientId: string, body: string, now = new Date(), attachment: string | null = null, kind: "manual" | "cliente" = "manual") {
   const [client] = await db.select().from(clients).where(and(eq(clients.id, clientId), eq(clients.shopId, shopId))).limit(1);
   if (!client) return false;
   const id = uuid();
   await db.insert(crmMessages).values({
-    id, shopId, clientId, kind: "manual", dedupeKey: `manual:${id}`, body, attachment, channel: "simulado", status: "enviada", sentAt: now.toISOString(),
+    id, shopId, clientId, kind, dedupeKey: `${kind}:${id}`, body, attachment, channel: "simulado", status: "enviada", sentAt: now.toISOString(),
   });
   return true;
 }

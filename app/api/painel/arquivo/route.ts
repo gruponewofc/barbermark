@@ -2,14 +2,15 @@
 // Cada arquivo fica numa pasta da barbearia e só ela consegue abrir.
 import { env } from "cloudflare:workers";
 import { getDb } from "../../../../db";
-import { getShopForUser } from "../../../../lib/crm/store";
+import { resolveAccess } from "../../../../lib/crm/store";
 
 const MAX = 20 * 1024 * 1024;
 
 async function shopOf(req: Request) {
   const user = req.headers.get("oai-authenticated-user-id");
   if (!user) return null;
-  return getShopForUser(getDb(), user);
+  const access = await resolveAccess(getDb(), user, req.headers.get("oai-authenticated-user-email"));
+  return access?.shop ?? null;
 }
 
 export async function POST(req: Request) {

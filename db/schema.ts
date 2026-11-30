@@ -36,6 +36,8 @@ export const clients = sqliteTable("clients", {
   // Autorização para receber mensagens (LGPD). Sem ela, o CRM não envia nada.
   consent: integer("consent", { mode: "boolean" }).notNull().default(false),
   optedOutAt: text("opted_out_at"),
+  // E-mail de login do cliente na área do cliente (opcional).
+  email: text("email"),
   createdAt: text("created_at").notNull(),
 }, (t) => [index("clients_shop_idx").on(t.shopId)]);
 
@@ -56,6 +58,10 @@ export const professionals = sqliteTable("professionals", {
   name: text("name").notNull(),
   // Saiu da equipe: some da agenda e das marcações, o histórico fica.
   removedAt: text("removed_at"),
+  // Comissão do barbeiro sobre o valor cobrado, em %.
+  commissionPct: integer("commission_pct").notNull().default(40),
+  // E-mail de login do barbeiro na área do barbeiro (opcional).
+  email: text("email"),
 }, (t) => [index("professionals_shop_idx").on(t.shopId)]);
 
 export const appointments = sqliteTable("appointments", {
@@ -69,6 +75,12 @@ export const appointments = sqliteTable("appointments", {
   status: text("status").notNull().default("agendado"),
   // Valor combinado/cobrado, definido por quem atende. Vazio = usa o preço sugerido do serviço.
   priceCents: integer("price_cents"),
+  // pix | dinheiro | credito | debito | plano
+  paymentMethod: text("payment_method"),
+  // Assinatura usada neste atendimento (quando entra no plano do cliente).
+  subscriptionId: text("subscription_id"),
+  // Foto de referência que o cliente mandou ao marcar (JSON do anexo).
+  referencePhoto: text("reference_photo"),
   createdAt: text("created_at").notNull(),
 }, (t) => [index("appointments_shop_start_idx").on(t.shopId, t.startsAt)]);
 
@@ -119,8 +131,65 @@ export const crmMessages = sqliteTable("crm_messages", {
   replyText: text("reply_text"),
   // Anexo da mensagem (JSON): foto, vídeo, áudio, documento ou localização.
   attachment: text("attachment"),
+  // Automação criada pela barbearia que gerou a mensagem.
+  ruleId: text("rule_id"),
   repliedAt: text("replied_at"),
 }, (t) => [
   uniqueIndex("crm_messages_dedupe_idx").on(t.shopId, t.dedupeKey),
   index("crm_messages_shop_sent_idx").on(t.shopId, t.sentAt),
 ]);
+
+// Automações criadas pela barbearia (além das 3 fixas).
+export const crmRules = sqliteTable("crm_rules", {
+  id: text("id").primaryKey(),
+  shopId: text("shop_id").notNull().references(() => barbershops.id),
+  name: text("name").notNull(),
+  // apos_atendimento | antes_horario | sem_visita | faltou | primeira_visita | antes_aniversario | plano_vencendo
+  trigger: text("trigger").notNull(),
+  offset: integer("offset").notNull(),
+  serviceId: text("service_id"),
+  professionalId: text("professional_id"),
+  message: text("message").notNull(),
+  enabled: integer("enabled", { mode: "boolean" }).notNull().default(true),
+  createdAt: text("created_at").notNull(),
+}, (t) => [index("crm_rules_shop_idx").on(t.shopId)]);
+
+// Planos de assinatura (clube) que a barbearia oferece.
+export const plans = sqliteTable("plans", {
+  id: text("id").primaryKey(),
+  shopId: text("shop_id").notNull().references(() => barbershops.id),
+  name: text("name").notNull(),
+  description: text("description"),
+  priceCents: integer("price_cents").notNull(),
+  // JSON com os ids dos serviços incluídos.
+  serviceIds: text("service_ids").notNull(),
+  // Usos por mês; vazio = ilimitado.
+  quantity: integer("quantity"),
+  // Desconto nos serviços fora do plano, em %.
+  discountPct: integer("discount_pct").notNull().default(0),
+  removedAt: text("removed_at"),
+  createdAt: text("created_at").notNull(),
+}, (t) => [index("plans_shop_idx").on(t.shopId)]);
+
+export const subscriptions = sqliteTable("subscriptions", {
+  id: text("id").primaryKey(),
+  shopId: text("shop_id").notNull().references(() => barbershops.id),
+  clientId: text("client_id").notNull().references(() => clients.id),
+  planId: text("plan_id").notNull().references(() => plans.id),
+  startedAt: text("started_at").notNull(),
+  // Próxima cobrança. Passou dela sem pagar = atrasado.
+  renewsAt: text("renews_at").notNull(),
+  lastPaidAt: text("last_paid_at"),
+  // ativo | cancelado
+  status: text("status").notNull().default("ativo"),
+}, (t) => [index("subscriptions_shop_idx").on(t.shopId)]);
+
+// Recepção: quem entra na área da recepção (por e-mail de login).
+export const members = sqliteTable("members", {
+  id: text("id").primaryKey(),
+  shopId: text("shop_id").notNull().references(() => barbershops.id),
+  email: text("email").notNull(),
+  name: text("name").notNull(),
+  role: text("role").notNull().default("recepcao"),
+  createdAt: text("created_at").notNull(),
+}, (t) => [uniqueIndex("members_shop_email_idx").on(t.shopId, t.email)]);

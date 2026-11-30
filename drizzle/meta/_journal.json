@@ -43,6 +43,13 @@
       "when": 1796005849199,
       "tag": "0005_anexos",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1796042353801,
+      "tag": "0006_planos_papeis_regras",
+      "breakpoints": true
     }
   ]
 }

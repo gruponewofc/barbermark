@@ -1,16 +1,41 @@
-// API do painel da barbearia. Exige login (cabeçalhos de usuário da hospedagem)
-// e só lê ou altera dados da barbearia do próprio usuário.
+// API do painel. Exige login (cabeçalhos de usuário da hospedagem).
+// Cada pessoa entra na área dela (dono, recepção, barbeiro ou cliente),
+// só faz o que essa área permite e só recebe os dados que ela pode ver.
 import { and, eq, gt, inArray } from "drizzle-orm";
 import { z } from "zod";
 import { getDb } from "../../../db";
-import { appointments, clients, crmSettings, professionals, services } from "../../../db/schema";
 import {
-  applyReply, createShop, resetWithDemo, sendManual, getShopForUser, hasConflict, loadDashboard, runAutomations, seedDemo, sendCampaign, uuid,
+  appointments, clients, crmRules, crmSettings, members, plans, professionals, services, subscriptions,
+} from "../../../db/schema";
+import { addMonth, can, coverage, scope, subStatus, type Role, type Viewer } from "../../../lib/crm/access";
+import { TRIGGERS, type RuleTrigger } from "../../../lib/crm/engine";
+import {
+  applyReply, createShop, hasConflict, loadDashboard, resetWithDemo, resolveAccess, runAutomations, seedDemo, sendCampaign, sendManual, uuid,
 } from "../../../lib/crm/store";
 
 const text = (max: number) => z.string().trim().min(1).max(max);
+const id = z.string().uuid();
+const money = z.number().int().min(0).max(10_000_000);
 const phone = z.string().trim().max(30).transform((s) => s.replace(/\D/g, "")).refine((s) => /^\d{10,13}$/.test(s), "Telefone inválido");
 const birthday = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().or(z.literal("").transform(() => null));
+const email = z.string().trim().toLowerCase().email().max(200).nullable().or(z.literal("").transform(() => null));
+const file = z.object({
+  type: z.enum(["image", "video", "audio", "document"]), url: z.string().startsWith("/api/painel/arquivo?k=").max(600),
+  name: z.string().max(200), size: z.number().int().min(0), mime: z.string().max(120), duration: z.number().min(0).max(3600).optional(),
+});
+const attachment = z.discriminatedUnion("type", [
+  file,
+  z.object({ type: z.literal("location"), label: z.string().trim().min(1).max(300), lat: z.number().min(-90).max(90).optional(), lng: z.number().min(-180).max(180).optional() }),
+]);
+const trigger = z.enum(Object.keys(TRIGGERS) as [RuleTrigger, ...RuleTrigger[]]);
+const rule = {
+  name: text(80), trigger, offset: z.number().int().min(0).max(365), serviceId: id.nullable().optional(), professionalId: id.nullable().optional(),
+  message: text(1000), enabled: z.boolean(),
+};
+const plan = {
+  name: text(80), description: z.string().trim().max(200).default(""), priceCents: money,
+  serviceIds: z.array(id).min(1).max(30), quantity: z.number().int().min(1).max(100).nullable(), discountPct: z.number().int().min(0).max(100),
+};
 
 const actions = z.discriminatedUnion("action", [
   z.object({ action: z.literal("criar_barbearia"), name: text(80) }),
@@ -23,58 +48,70 @@ const actions = z.discriminatedUnion("action", [
     returnEnabled: z.boolean(), returnGraceDays: z.number().int().min(0).max(30), returnMinVisits: z.number().int().min(2).max(10), returnTemplate: text(600),
     birthdayEnabled: z.boolean(), birthdayDiscount: text(40), birthdayTemplate: text(600),
   }),
-  z.object({ action: z.literal("novo_cliente"), name: text(120), phone, birthday, consent: z.boolean() }),
-  z.object({ action: z.literal("autorizacao_cliente"), clientId: z.string().uuid(), consent: z.boolean() }),
-  z.object({ action: z.literal("novo_servico"), name: text(80), durationMin: z.number().int().min(5).max(480), priceCents: z.number().int().min(0).max(10_000_000) }),
-  z.object({ action: z.literal("novo_profissional"), name: text(80) }),
-  z.object({ action: z.enum(["remover_profissional", "reativar_profissional"]), professionalId: z.string().uuid() }),
-  z.object({ action: z.enum(["remover_servico", "reativar_servico"]), serviceId: z.string().uuid() }),
+  z.object({ action: z.literal("novo_cliente"), name: text(120), phone, birthday, consent: z.boolean(), email: email.optional() }),
+  z.object({ action: z.literal("autorizacao_cliente"), clientId: id, consent: z.boolean() }),
+  z.object({ action: z.literal("email_cliente"), clientId: id, email }),
+  z.object({ action: z.literal("novo_servico"), name: text(80), durationMin: z.number().int().min(5).max(480), priceCents: money }),
+  z.object({ action: z.literal("novo_profissional"), name: text(80), commissionPct: z.number().int().min(0).max(100).optional(), email: email.optional() }),
+  z.object({ action: z.literal("equipe_barbeiro"), professionalId: id, commissionPct: z.number().int().min(0).max(100), email }),
+  z.object({ action: z.enum(["remover_profissional", "reativar_profissional"]), professionalId: id }),
+  z.object({ action: z.enum(["remover_servico", "reativar_servico"]), serviceId: id }),
+  z.object({ action: z.literal("convidar_recepcao"), name: text(80), email: z.string().trim().toLowerCase().email().max(200) }),
+  z.object({ action: z.literal("remover_membro"), memberId: id }),
   z.object({
-    action: z.literal("novo_agendamento"), clientId: z.string().uuid(), serviceId: z.string().uuid(),
-    professionalId: z.string().uuid(), startsAt: z.string().datetime(),
-    priceCents: z.number().int().min(0).max(10_000_000).nullable().optional(),
+    action: z.literal("novo_agendamento"), clientId: id, serviceId: id, professionalId: id, startsAt: z.string().datetime(),
+    priceCents: money.nullable().optional(), referencePhoto: file.optional(),
   }),
   z.object({
-    action: z.literal("status_agendamento"), appointmentId: z.string().uuid(),
-    status: z.enum(["agendado", "confirmado", "concluido", "cancelado", "faltou"]),
-    priceCents: z.number().int().min(0).max(10_000_000).optional(),
+    action: z.literal("status_agendamento"), appointmentId: id, status: z.enum(["agendado", "confirmado", "concluido", "cancelado", "faltou"]),
+    priceCents: money.optional(), paymentMethod: z.enum(["pix", "dinheiro", "credito", "debito"]).optional(), usePlan: z.boolean().optional(),
   }),
-  z.object({ action: z.literal("valor_agendamento"), appointmentId: z.string().uuid(), priceCents: z.number().int().min(0).max(10_000_000) }),
-  z.object({
-    action: z.literal("nova_campanha"), name: text(80), message: text(600),
-    segment: z.enum(["todos", "inativos", "frequentes", "aniversariantes_mes"]),
-  }),
-  z.object({ action: z.literal("responder"), messageId: z.string().uuid(), reply: z.enum(["confirmar", "cancelar", "parar"]) }),
-  z.object({
-    action: z.literal("enviar_mensagem"), clientId: z.string().uuid(), body: z.string().trim().max(1000).default(""),
-    attachment: z.discriminatedUnion("type", [
-      z.object({ type: z.enum(["image", "video", "audio", "document"]), url: z.string().startsWith("/api/painel/arquivo?k=").max(600),
-        name: z.string().max(200), size: z.number().int().min(0), mime: z.string().max(120), duration: z.number().min(0).max(3600).optional() }),
-      z.object({ type: z.literal("location"), label: z.string().trim().min(1).max(300), lat: z.number().min(-90).max(90).optional(), lng: z.number().min(-180).max(180).optional() }),
-    ]).optional(),
-  }),
+  z.object({ action: z.literal("valor_agendamento"), appointmentId: id, priceCents: money }),
+  z.object({ action: z.literal("cancelar_meu_horario"), appointmentId: id }),
+  z.object({ action: z.literal("nova_campanha"), name: text(80), message: text(600), segment: z.enum(["todos", "inativos", "frequentes", "aniversariantes_mes", "assinantes", "sem_plano"]) }),
+  z.object({ action: z.literal("responder"), messageId: id, reply: z.enum(["confirmar", "cancelar", "parar"]) }),
+  z.object({ action: z.literal("enviar_mensagem"), clientId: id, body: z.string().trim().max(1000).default(""), attachment: attachment.optional() }),
+  z.object({ action: z.literal("mensagem_cliente"), body: z.string().trim().max(1000).default(""), attachment: attachment.optional() }),
+  z.object({ action: z.literal("nova_regra"), ...rule }),
+  z.object({ action: z.literal("editar_regra"), ruleId: id, ...rule }),
+  z.object({ action: z.literal("remover_regra"), ruleId: id }),
+  z.object({ action: z.literal("novo_plano"), ...plan }),
+  z.object({ action: z.literal("editar_plano"), planId: id, ...plan }),
+  z.object({ action: z.literal("remover_plano"), planId: id }),
+  z.object({ action: z.literal("assinar_plano"), planId: id, clientId: id.optional() }),
+  z.object({ action: z.literal("registrar_pagamento"), subscriptionId: id }),
+  z.object({ action: z.literal("cancelar_assinatura"), subscriptionId: id }),
 ]);
 
 class UserError extends Error {}
+const ROLES: Role[] = ["dono", "recepcao", "barbeiro", "cliente"];
 
-function userId(req: Request) {
-  return req.headers.get("oai-authenticated-user-id");
+function login(req: Request) {
+  return { user: req.headers.get("oai-authenticated-user-id"), email: req.headers.get("oai-authenticated-user-email") };
 }
 
-async function state(userIdValue: string) {
+/** O dono pode ver o painel como outra área ("Ver como"), para conferir o que cada um enxerga. */
+function previewAs(real: Viewer, como: unknown, comoId: unknown): Viewer {
+  if (real.role !== "dono" || typeof como !== "string" || !ROLES.includes(como as Role) || como === "dono") return real;
+  const role = como as Role;
+  const ref = typeof comoId === "string" ? comoId : null;
+  return { role, professionalId: role === "barbeiro" ? ref : null, clientId: role === "cliente" ? ref : null };
+}
+
+async function state(user: string, email: string | null, como?: unknown, comoId?: unknown) {
   const db = getDb();
-  const shop = await getShopForUser(db, userIdValue);
-  if (!shop) return { shop: null };
+  const access = await resolveAccess(db, user, email);
+  if (!access) return { shop: null };
   // Cada abertura do painel também roda o CRM, para nada ficar parado
   // enquanto não houver um agendador externo chamando /api/crm/run.
-  await runAutomations(db, shop);
-  return loadDashboard(db, shop);
+  await runAutomations(db, access.shop);
+  return { ...scope(await loadDashboard(db, access.shop), previewAs(access.viewer, como, comoId)), realRole: access.viewer.role };
 }
 
 function failure(error: unknown) {
   if (error instanceof UserError) return Response.json({ error: error.message }, { status: 400 });
   const message = error instanceof Error ? `${error.message} ${error.cause instanceof Error ? error.cause.message : ""}` : "";
-  if (message.includes("no such table")) {
+  if (message.includes("no such table") || message.includes("no such column")) {
     return Response.json({ error: "O banco ainda não tem as tabelas do painel. Publique o site para aplicar as migrations." }, { status: 503 });
   }
   console.error("Falha no painel Barbermark", error);
@@ -82,28 +119,26 @@ function failure(error: unknown) {
 }
 
 export async function GET(req: Request) {
-  const user = userId(req);
+  const { user, email } = login(req);
   if (!user) return Response.json({ error: "Faça login para acessar o painel." }, { status: 401 });
+  const q = new URL(req.url).searchParams;
   try {
-    return Response.json(await state(user));
+    return Response.json(await state(user, email, q.get("como"), q.get("comoId")));
   } catch (error) {
     return failure(error);
   }
 }
 
 export async function POST(req: Request) {
-  const user = userId(req);
+  const { user, email } = login(req);
   if (!user) return Response.json({ error: "Faça login para acessar o painel." }, { status: 401 });
   const origin = req.headers.get("origin");
   if (origin && origin !== new URL(req.url).origin) return Response.json({ error: "Origem inválida." }, { status: 403 });
   const body = await req.text();
-  if (body.length > 8192) return Response.json({ error: "Dados muito longos." }, { status: 413 });
-  let parsed;
-  try {
-    parsed = actions.safeParse(JSON.parse(body));
-  } catch {
-    return Response.json({ error: "Dados inválidos." }, { status: 400 });
-  }
+  if (body.length > 16384) return Response.json({ error: "Dados muito longos." }, { status: 413 });
+  let raw: Record<string, unknown>;
+  try { raw = JSON.parse(body); } catch { return Response.json({ error: "Dados inválidos." }, { status: 400 }); }
+  const parsed = actions.safeParse(raw);
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
     return Response.json({ error: `Confira os campos${issue?.path.length ? ` (${issue.path.join(".")})` : ""}.` }, { status: 400 });
@@ -113,13 +148,25 @@ export async function POST(req: Request) {
   try {
     const db = getDb();
     if (input.action === "criar_barbearia") {
+      if (await resolveAccess(db, user, email)) throw new UserError("Você já está numa barbearia.");
       await createShop(db, user, input.name);
-      return Response.json(await state(user));
+      return Response.json(await state(user, email));
     }
-    const shop = await getShopForUser(db, user);
-    if (!shop) throw new UserError("Cadastre sua barbearia primeiro.");
-    const mine = <T extends { shopId: unknown; id: unknown }>(table: T, id: string) =>
-      and(eq(table.shopId as never, shop.id), eq(table.id as never, id));
+    const access = await resolveAccess(db, user, email);
+    if (!access) throw new UserError("Cadastre sua barbearia primeiro.");
+    const { shop } = access;
+    const viewer = previewAs(access.viewer, raw._como, raw._comoId);
+    if (!can(viewer.role, input.action)) return Response.json({ error: "Sua área não tem permissão para isso." }, { status: 403 });
+    const nowIso = new Date().toISOString();
+    const mine = <T extends { shopId: unknown; id: unknown }>(table: T, rowId: string) =>
+      and(eq(table.shopId as never, shop.id), eq(table.id as never, rowId));
+    const loadAppt = async (apptId: string) => {
+      const [a] = await db.select().from(appointments).where(mine(appointments, apptId)).limit(1);
+      if (!a) throw new UserError("Atendimento não encontrado.");
+      if (viewer.role === "barbeiro" && a.professionalId !== viewer.professionalId) throw new UserError("Esse atendimento é de outro barbeiro.");
+      if (viewer.role === "cliente" && a.clientId !== viewer.clientId) throw new UserError("Esse horário não é seu.");
+      return a;
+    };
 
     switch (input.action) {
       case "dados_exemplo":
@@ -138,20 +185,34 @@ export async function POST(req: Request) {
       case "novo_cliente":
         await db.insert(clients).values({
           id: uuid(), shopId: shop.id, name: input.name, phone: input.phone, birthday: input.birthday,
-          consent: input.consent, createdAt: new Date().toISOString(),
+          consent: input.consent, email: input.email ?? null, createdAt: nowIso,
         });
         break;
       case "autorizacao_cliente":
-        await db.update(clients).set({ consent: input.consent, ...(input.consent ? { optedOutAt: null } : {}) })
-          .where(mine(clients, input.clientId));
+        await db.update(clients).set({ consent: input.consent, ...(input.consent ? { optedOutAt: null } : {}) }).where(mine(clients, input.clientId));
+        break;
+      case "email_cliente":
+        await db.update(clients).set({ email: input.email }).where(mine(clients, input.clientId));
         break;
       case "novo_servico":
         await db.insert(services).values({ id: uuid(), shopId: shop.id, name: input.name, durationMin: input.durationMin, priceCents: input.priceCents });
         break;
       case "novo_profissional":
-        await db.insert(professionals).values({ id: uuid(), shopId: shop.id, name: input.name });
+        await db.insert(professionals).values({ id: uuid(), shopId: shop.id, name: input.name, commissionPct: input.commissionPct ?? 40, email: input.email ?? null });
+        break;
+      case "equipe_barbeiro":
+        await db.update(professionals).set({ commissionPct: input.commissionPct, email: input.email }).where(mine(professionals, input.professionalId));
+        break;
+      case "convidar_recepcao":
+        await db.insert(members).values({ id: uuid(), shopId: shop.id, name: input.name, email: input.email, role: "recepcao", createdAt: nowIso })
+          .onConflictDoNothing();
+        break;
+      case "remover_membro":
+        await db.delete(members).where(mine(members, input.memberId));
         break;
       case "novo_agendamento": {
+        if (viewer.role === "cliente" && input.clientId !== viewer.clientId) throw new UserError("Você só pode marcar horário para você.");
+        if (viewer.role === "barbeiro" && input.professionalId !== viewer.professionalId) throw new UserError("Você só pode marcar na sua agenda.");
         const [[client], [service], [professional]] = await Promise.all([
           db.select().from(clients).where(mine(clients, input.clientId)).limit(1),
           db.select().from(services).where(mine(services, input.serviceId)).limit(1),
@@ -161,44 +222,69 @@ export async function POST(req: Request) {
         if (professional.removedAt) throw new UserError(`${professional.name} não faz mais parte da equipe.`);
         if (service.removedAt) throw new UserError(`${service.name} não é mais oferecido.`);
         const startsAt = new Date(input.startsAt);
+        if (viewer.role === "cliente" && startsAt.getTime() < Date.now() + 15 * 60_000) throw new UserError("Escolha um horário a partir de agora.");
         if (await hasConflict(db, shop.id, professional.id, startsAt, service.durationMin)) {
           throw new UserError(`${professional.name} já tem um atendimento nesse horário.`);
         }
         await db.insert(appointments).values({
           id: uuid(), shopId: shop.id, clientId: client.id, serviceId: service.id, professionalId: professional.id,
-          startsAt: startsAt.toISOString(), status: "agendado", priceCents: input.priceCents ?? null, createdAt: new Date().toISOString(),
+          startsAt: startsAt.toISOString(), status: "agendado", priceCents: viewer.role === "cliente" ? null : input.priceCents ?? null,
+          referencePhoto: input.referencePhoto ? JSON.stringify(input.referencePhoto) : null, createdAt: nowIso,
         });
         break;
       }
       case "remover_profissional": {
         const [pro] = await db.select().from(professionals).where(mine(professionals, input.professionalId)).limit(1);
         if (!pro) throw new UserError("Barbeiro não encontrado.");
-        const now = new Date().toISOString();
         const future = await db.select({ id: appointments.id }).from(appointments).where(and(
           eq(appointments.shopId, shop.id), eq(appointments.professionalId, pro.id),
-          inArray(appointments.status, ["agendado", "confirmado"]), gt(appointments.startsAt, now)));
+          inArray(appointments.status, ["agendado", "confirmado"]), gt(appointments.startsAt, nowIso)));
         if (future.length) {
           throw new UserError(`${pro.name} ainda tem ${future.length} horário${future.length > 1 ? "s" : ""} marcado${future.length > 1 ? "s" : ""}. Passe para outro barbeiro ou cancele antes de remover.`);
         }
-        await db.update(professionals).set({ removedAt: now }).where(mine(professionals, pro.id));
+        await db.update(professionals).set({ removedAt: nowIso }).where(mine(professionals, pro.id));
         break;
       }
       case "reativar_profissional":
         await db.update(professionals).set({ removedAt: null }).where(mine(professionals, input.professionalId));
         break;
       case "remover_servico":
-        await db.update(services).set({ removedAt: new Date().toISOString() }).where(mine(services, input.serviceId));
+        await db.update(services).set({ removedAt: nowIso }).where(mine(services, input.serviceId));
         break;
       case "reativar_servico":
         await db.update(services).set({ removedAt: null }).where(mine(services, input.serviceId));
         break;
-      case "status_agendamento":
-        await db.update(appointments).set({ status: input.status, ...(input.priceCents !== undefined ? { priceCents: input.priceCents } : {}) })
-          .where(mine(appointments, input.appointmentId));
+      case "status_agendamento": {
+        const appt = await loadAppt(input.appointmentId);
+        const set: Partial<typeof appointments.$inferInsert> = { status: input.status };
+        if (input.priceCents !== undefined) set.priceCents = input.priceCents;
+        if (input.status === "concluido") {
+          if (input.usePlan) {
+            const [planRows, subRows, apptRows] = await Promise.all([
+              db.select().from(plans).where(eq(plans.shopId, shop.id)),
+              db.select().from(subscriptions).where(eq(subscriptions.shopId, shop.id)),
+              db.select().from(appointments).where(and(eq(appointments.shopId, shop.id), eq(appointments.clientId, appt.clientId))),
+            ]);
+            const cov = coverage(appt.clientId, appt.serviceId, subRows, planRows.map((p) => ({ ...p, serviceIds: JSON.parse(p.serviceIds) as string[] })), apptRows, Date.now());
+            if (!cov?.covered) throw new UserError("O plano do cliente não cobre esse serviço agora.");
+            Object.assign(set, { subscriptionId: cov.sub.id, priceCents: 0, paymentMethod: "plano" });
+          } else if (input.paymentMethod) {
+            set.paymentMethod = input.paymentMethod;
+          }
+        }
+        await db.update(appointments).set(set).where(mine(appointments, appt.id));
         break;
+      }
       case "valor_agendamento":
+        await loadAppt(input.appointmentId);
         await db.update(appointments).set({ priceCents: input.priceCents }).where(mine(appointments, input.appointmentId));
         break;
+      case "cancelar_meu_horario": {
+        const appt = await loadAppt(input.appointmentId);
+        if (!["agendado", "confirmado"].includes(appt.status) || Date.parse(appt.startsAt) < Date.now()) throw new UserError("Esse horário não pode mais ser cancelado.");
+        await db.update(appointments).set({ status: "cancelado" }).where(mine(appointments, appt.id));
+        break;
+      }
       case "nova_campanha": {
         const { action: _a, ...campaign } = input;
         await sendCampaign(db, shop, campaign);
@@ -210,11 +296,66 @@ export async function POST(req: Request) {
           throw new UserError("Cliente não encontrado.");
         }
         break;
+      case "mensagem_cliente":
+        if (!input.body && !input.attachment) throw new UserError("Escreva uma mensagem ou anexe algo.");
+        await sendManual(db, shop.id, viewer.clientId!, input.body, new Date(), input.attachment ? JSON.stringify(input.attachment) : null, "cliente");
+        break;
       case "responder":
         if (!(await applyReply(db, shop.id, input.messageId, input.reply))) throw new UserError("Mensagem não encontrada.");
         break;
+      case "nova_regra":
+      case "editar_regra": {
+        const values = {
+          name: input.name, trigger: input.trigger, offset: input.offset, serviceId: input.serviceId ?? null,
+          professionalId: input.professionalId ?? null, message: input.message, enabled: input.enabled,
+        };
+        if (input.action === "nova_regra") await db.insert(crmRules).values({ id: uuid(), shopId: shop.id, createdAt: nowIso, ...values });
+        else await db.update(crmRules).set(values).where(mine(crmRules, input.ruleId));
+        break;
+      }
+      case "remover_regra":
+        await db.delete(crmRules).where(mine(crmRules, input.ruleId));
+        break;
+      case "novo_plano":
+      case "editar_plano": {
+        const values = {
+          name: input.name, description: input.description, priceCents: input.priceCents, serviceIds: JSON.stringify(input.serviceIds),
+          quantity: input.quantity, discountPct: input.discountPct,
+        };
+        if (input.action === "novo_plano") await db.insert(plans).values({ id: uuid(), shopId: shop.id, createdAt: nowIso, ...values });
+        else await db.update(plans).set(values).where(mine(plans, input.planId));
+        break;
+      }
+      case "remover_plano":
+        await db.update(plans).set({ removedAt: nowIso }).where(mine(plans, input.planId));
+        break;
+      case "assinar_plano": {
+        const clientId = viewer.role === "cliente" ? viewer.clientId! : input.clientId;
+        if (!clientId) throw new UserError("Escolha o cliente.");
+        const [[p], current] = await Promise.all([
+          db.select().from(plans).where(mine(plans, input.planId)).limit(1),
+          db.select().from(subscriptions).where(and(eq(subscriptions.shopId, shop.id), eq(subscriptions.clientId, clientId))),
+        ]);
+        if (!p || p.removedAt) throw new UserError("Plano não encontrado.");
+        if (current.some((x) => subStatus(x, Date.now()) !== "cancelado")) throw new UserError("Esse cliente já tem um plano ativo.");
+        await db.insert(subscriptions).values({
+          id: uuid(), shopId: shop.id, clientId, planId: p.id, startedAt: nowIso, renewsAt: addMonth(nowIso),
+          lastPaidAt: viewer.role === "cliente" ? null : nowIso, status: "ativo",
+        });
+        break;
+      }
+      case "registrar_pagamento": {
+        const [x] = await db.select().from(subscriptions).where(mine(subscriptions, input.subscriptionId)).limit(1);
+        if (!x || x.status === "cancelado") throw new UserError("Assinatura não encontrada.");
+        // Paga o ciclo: a próxima cobrança vai um mês para frente.
+        await db.update(subscriptions).set({ renewsAt: addMonth(x.renewsAt), lastPaidAt: nowIso }).where(mine(subscriptions, x.id));
+        break;
+      }
+      case "cancelar_assinatura":
+        await db.update(subscriptions).set({ status: "cancelado" }).where(mine(subscriptions, input.subscriptionId));
+        break;
     }
-    return Response.json(await state(user));
+    return Response.json(await state(user, email, raw._como, raw._comoId));
   } catch (error) {
     return failure(error);
   }
