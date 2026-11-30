@@ -1,0 +1,107 @@
+"use client";
+
+import { useEffect } from "react";
+
+// Camada de movimento do site:
+// - grid de fundo com brilho que acompanha o mouse (só desktop);
+// - borda luminosa nos cartões (.glow) seguindo o ponteiro;
+// - botões (.cta) "magnéticos";
+// - entrada suave das seções ao rolar ([data-reveal]);
+// - cabeçalho translúcido ao rolar e menu marcando a seção atual.
+export function Effects() {
+  useEffect(() => {
+    const root = document.documentElement;
+    root.classList.add("js");
+    const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const finePointer = matchMedia("(hover: hover) and (pointer: fine)").matches;
+    const cleanups: (() => void)[] = [];
+
+    // Entrada ao rolar
+    const reveal = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        if (entry.isIntersecting) {
+          entry.target.classList.add("in");
+          reveal.unobserve(entry.target);
+        }
+      }
+    }, { rootMargin: "0px 0px -8% 0px", threshold: 0.12 });
+    document.querySelectorAll("[data-reveal]").forEach((el) => reveal.observe(el));
+    cleanups.push(() => reveal.disconnect());
+
+    // Cabeçalho e menu ativo
+    const header = document.querySelector(".header");
+    const onScroll = () => header?.classList.toggle("scrolled", scrollY > 12);
+    onScroll();
+    addEventListener("scroll", onScroll, { passive: true });
+    cleanups.push(() => removeEventListener("scroll", onScroll));
+    const links = Array.from(document.querySelectorAll<HTMLAnchorElement>(".nav nav a"));
+    const spy = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        links.forEach((a) => a.classList.toggle("current", a.hash === "#" + entry.target.id));
+      }
+    }, { rootMargin: "-45% 0px -50% 0px" });
+    document.querySelectorAll("main section[id]").forEach((s) => spy.observe(s));
+    cleanups.push(() => spy.disconnect());
+
+    if (finePointer && !reduce) {
+      // Brilho do fundo com leve atraso, para o movimento parecer natural.
+      let tx = innerWidth / 2, ty = innerHeight / 3, x = tx, y = ty, frame = 0;
+      const tick = () => {
+        x += (tx - x) * 0.14;
+        y += (ty - y) * 0.14;
+        root.style.setProperty("--mx", `${x.toFixed(1)}px`);
+        root.style.setProperty("--my", `${y.toFixed(1)}px`);
+        frame = Math.abs(tx - x) + Math.abs(ty - y) > 0.5 ? requestAnimationFrame(tick) : 0;
+      };
+      const onMove = (e: PointerEvent) => {
+        tx = e.clientX; ty = e.clientY;
+        root.classList.add("pointer-on");
+        if (!frame) frame = requestAnimationFrame(tick);
+
+        // Borda luminosa do cartão sob o mouse
+        const card = (e.target as Element | null)?.closest?.<HTMLElement>(".glow");
+        if (card) {
+          const r = card.getBoundingClientRect();
+          card.style.setProperty("--x", `${e.clientX - r.left}px`);
+          card.style.setProperty("--y", `${e.clientY - r.top}px`);
+        }
+        // Botão magnético
+        const button = (e.target as Element | null)?.closest?.<HTMLElement>(".cta");
+        if (button) {
+          const r = button.getBoundingClientRect();
+          button.style.setProperty("--tx", `${((e.clientX - r.left) / r.width - 0.5) * 8}px`);
+          button.style.setProperty("--ty", `${((e.clientY - r.top) / r.height - 0.5) * 6}px`);
+        }
+      };
+      const onLeaveButton = (e: PointerEvent) => {
+        const el = e.target as HTMLElement;
+        if (el.classList?.contains("cta")) { el.style.removeProperty("--tx"); el.style.removeProperty("--ty"); }
+      };
+      const onLeaveWindow = () => root.classList.remove("pointer-on");
+      addEventListener("pointermove", onMove, { passive: true });
+      document.addEventListener("pointerout", onLeaveButton, true);
+      document.addEventListener("pointerleave", onLeaveWindow);
+      cleanups.push(() => {
+        removeEventListener("pointermove", onMove);
+        document.removeEventListener("pointerout", onLeaveButton, true);
+        document.removeEventListener("pointerleave", onLeaveWindow);
+        cancelAnimationFrame(frame);
+      });
+    }
+    return () => cleanups.forEach((fn) => fn());
+  }, []);
+
+  return <div className="bg" aria-hidden="true"><div className="bg-glow" /></div>;
+}
+
+/** Ícones desenhados (em vez de símbolos de texto). */
+export function Icon({ name }: { name: "check" | "calendar" | "chat" | "bolt" }) {
+  const paths = {
+    check: <path d="M5 12.5l4.2 4L19 7" />,
+    calendar: <><rect x="4" y="5.5" width="16" height="14" rx="3" /><path d="M8 3.5v4M16 3.5v4M4 10h16" /></>,
+    chat: <path d="M5 6.5A2.5 2.5 0 0 1 7.5 4h9A2.5 2.5 0 0 1 19 6.5v6a2.5 2.5 0 0 1-2.5 2.5H11l-4 4v-4h0A2 2 0 0 1 5 13z" />,
+    bolt: <path d="M13 3L6 13h5l-1 8 7-10h-5z" />,
+  };
+  return <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name]}</svg>;
+}

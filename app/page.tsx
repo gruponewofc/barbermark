@@ -1,9 +1,11 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { FormEvent, MouseEvent } from "react";
 import { sendLeadEmail } from "../lib/lead-email";
 import { revenues } from "../lib/lead-fields";
+import { Effects, Icon } from "./effects";
+import "./motion.css";
 
 const sections = [["Sistema", "sistema"], ["CRM", "crm"], ["Recursos", "recursos"], ["Indicadores", "indicadores"], ["Tempo real", "tempo-real"], ["Planos", "planos"]];
 const people = ["Caio", "Lucas", "Rafael", "Marcos"];
@@ -59,46 +61,93 @@ function Logo({ width }: { width: number }) {
   return <img className="logo" src="/logo-green.png" alt="Barbermark" width={width} />;
 }
 
+const HOURS = ["09:00", "10:00", "11:00", "12:00"];
+const START = HOURS.flatMap((_, row) => services.map((_, col) => ((row + col) % 4 === 3 ? -1 : (row + col) % 4)));
+const commands = [
+  { n: "024", service: "Corte + barba", value: "R$ 90,00" },
+  { n: "025", service: "Corte", value: "R$ 50,00" },
+  { n: "026", service: "Barba + sobrancelha", value: "R$ 55,00" },
+];
+
+/** Repete uma ação em intervalo, parando quando a pessoa prefere menos movimento. */
+function useTicker(ms: number, fn: () => void) {
+  const saved = useRef(fn);
+  useEffect(() => { saved.current = fn; });
+  useEffect(() => {
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const id = setInterval(() => saved.current(), ms);
+    return () => clearInterval(id);
+  }, [ms]);
+}
+
 function Agenda() {
+  // Slots: -1 livre; 0..3 tipo de serviço. A agenda vai sendo preenchida e liberada sozinha.
+  const [slots, setSlots] = useState(START);
+  const [fresh, setFresh] = useState(-1);
+  const [cmd, setCmd] = useState(0);
+  useTicker(2300, () => {
+    const next = [...slots];
+    const free = next.flatMap((v, i) => (v === -1 ? [i] : []));
+    const busy = next.flatMap((v, i) => (v !== -1 ? [i] : []));
+    const fill = free.length > 1 && (busy.length < 11 || Math.random() < 0.5);
+    const pool = fill ? free : busy;
+    const i = pool[Math.floor(Math.random() * pool.length)];
+    next[i] = fill ? Math.floor(Math.random() * 4) : -1;
+    setSlots(next);
+    setFresh(fill ? i : -1);
+  });
+  useTicker(4200, () => setCmd((c) => (c + 1) % commands.length));
+  const occupancy = Math.round((slots.filter((v) => v !== -1).length / slots.length) * 100);
+  const c = commands[cmd];
+
   return <div className="hero-art" aria-label="Prévia ilustrativa da agenda Barbermark">
-    <span className="app-badge"><b>ϟ</b> APLICATIVO DE GESTÃO</span>
+    <span className="app-badge"><i className="live-dot" /> APLICATIVO DE GESTÃO</span>
     <div className="hero-shape"><img src="/symbol-green.png" alt="" /></div>
     <div className="calendar visual">
-      <div className="visual-head"><b>Agenda da barbearia</b><small>EXEMPLO</small></div>
+      <div className="visual-head"><b>Agenda da barbearia</b><small>AO VIVO · EXEMPLO</small></div>
       <div className="calendar-grid">
         <span></span>{people.map((name) => <b key={name}>{name}</b>)}
-        {["09:00", "10:00", "11:00", "12:00"].map((hour, row) => [
+        {HOURS.map((hour, row) => [
           <small key={hour}>{hour}</small>,
-          ...services.map((_, col) => <span className={((row + col) % 4 === 3) ? "slot empty" : "slot shade" + ((row * 2 + col) % 4)} key={hour + col}>{(row + col) % 4 === 3 ? "Livre" : services[(row + col) % 4]}</span>),
+          ...people.map((_, col) => {
+            const i = row * 4 + col;
+            const v = slots[i];
+            return <span className={(v === -1 ? "slot empty" : "slot shade" + ((row * 2 + col) % 4)) + (i === fresh ? " fresh" : "")} key={hour + col}>{v === -1 ? "Livre" : services[v]}</span>;
+          }),
         ])}
       </div>
     </div>
-    <div className="floating gauge visual"><b>Ocupação</b><div className="arc"></div><strong>72%</strong></div>
-    <div className="floating command visual"><b>Comanda 024</b><small>Corte + barba</small><strong>R$ 90,00</strong></div>
+    <div className="floating gauge visual"><b>Ocupação</b><div className="arc" style={{ ["--p" as string]: occupancy }}></div><strong>{occupancy}%</strong></div>
+    <div className="floating command visual"><div className="swap" key={c.n}><b>Comanda {c.n}</b><small>{c.service}</small><strong>{c.value}</strong></div></div>
   </div>;
 }
 
+const times = ["14:30", "15:30", "16:00"];
 function Phone() {
-  return <div className="phone-scene" aria-label="Prévia ilustrativa do agendamento">
+  const [pick, setPick] = useState(1);
+  useTicker(2800, () => setPick((p) => (p + 1) % times.length));
+  return <div className="phone-scene" aria-label="Prévia ilustrativa do agendamento" data-reveal>
     <div className="phone">
       <div className="notch"></div><div className="phone-top"><img src="/symbol-green.png" alt="" /> Barbermark</div>
       <small>NOVO AGENDAMENTO</small><h3>Marcar corte</h3>
       <div className="phone-card"><small>SERVIÇO</small><b>Corte + barba</b><span>45 min · R$ 90,00</span></div>
       <div className="phone-card"><small>PROFISSIONAL</small><b>Caio</b><span>Escolha o horário</span></div>
-      <div className="timechips"><span>14:30</span><b>15:30</b><span>16:00</span></div>
+      <div className="timechips">{times.map((t, i) => <span key={t} className={i === pick ? "on" : ""}>{t}</span>)}</div>
       <div className="phone-cta">Confirmar horário</div>
     </div>
-    <div className="phone-float visual"><span>✓</span><div><b>Horário confirmado</b><small>Sexta, às 15h30</small></div></div>
+    <div className="phone-float visual" key={pick}><span><Icon name="check" /></span><div><b>Horário confirmado</b><small>Sexta, às {times[pick].replace(":", "h")}</small></div></div>
     <small className="scene-note">Prévia ilustrativa do app</small>
   </div>;
 }
 
 function Dashboard({ active, change }: { active: number; change: (value: number) => void }) {
   const item = panels[active];
-  return <div className="dashboard-scene">
-    <div className="visual dashboard" aria-live="polite">
+  const [paused, setPaused] = useState(false);
+  useTicker(4500, () => { if (!paused) change((active + 1) % panels.length); });
+  return <div className="dashboard-scene" data-reveal onPointerEnter={() => setPaused(true)} onPointerLeave={() => setPaused(false)}>
+    <div className="visual dashboard glow" aria-live="polite">
       <div className="visual-head"><b>Painel de gestão</b><small>EXEMPLO</small></div>
-      <div className="dash-metric"><small>{item.name}</small><strong>{item.value}</strong><span>{item.detail}</span></div>
+      <div className="dash-metric swap" key={item.name}><small>{item.name}</small><strong>{item.value}</strong><span>{item.detail}</span></div>
       <div className="chart" aria-hidden="true">{item.points.map((point, i) => <i key={i} style={{ height: point + "%" }} />)}</div>
       <div className="chart-labels"><span>Início do mês</span><span>Hoje</span></div>
     </div>
@@ -181,6 +230,7 @@ export default function Home() {
   const cta = (label: string) => <button type="button" className="cta" onClick={openLead}>{label}</button>;
 
   return <>
+    <Effects />
     <header className="header"><div className="wrap nav">
       <a href="#sistema" aria-label="Barbermark, início"><Logo width={150} /></a>
       <nav aria-label="Menu principal">{sections.map(([name, id]) => <a key={id} href={"#" + id}>{name}</a>)}</nav>
@@ -188,17 +238,17 @@ export default function Home() {
     </div></header>
     <main>
       <section id="sistema" className="hero"><div className="wrap columns">
-        <div className="hero-copy">
+        <div className="hero-copy intro">
           <Logo width={244} />
           <h1>Da agenda ao caixa. <em>Do primeiro corte ao próximo.</em></h1>
           <p>A Barbermark está desenvolvendo um app para reunir agenda, caixa e gestão com um CRM que acompanha o ritmo de cada cliente.</p>
           {cta("Quero conhecer o sistema")}
-          <div className="proof"><span className="bubbles" aria-hidden="true"><i>✓</i><i>↗</i><i>◷</i></span><span><b>Agenda, caixa e CRM</b> no mesmo app</span></div>
+          <div className="proof"><span className="bubbles" aria-hidden="true"><i><Icon name="calendar" /></i><i><Icon name="bolt" /></i><i><Icon name="chat" /></i></span><span><b>Agenda, caixa e CRM</b> no mesmo app</span></div>
         </div>
         <Agenda />
       </div></section>
       <section id="crm" className="feature crm-section"><div className="wrap">
-        <div className="section-intro">
+        <div className="section-intro" data-reveal>
           <span className="eyebrow">CRM Barbermark</span>
           <h2>O horário foi marcado. <em>O relacionamento continua.</em></h2>
           <p>O CRM da Barbermark foi pensado para enviar a mensagem certa em cada etapa, da confirmação do corte ao convite para voltar.</p>
@@ -206,26 +256,26 @@ export default function Home() {
         </div>
         <div className="crm-grid">
           {automations.map(({ trigger, title, detail, message }, index) => (
-            <article className="crm-card" key={title}>
+            <article className="crm-card glow" key={title} data-reveal style={{ ["--d" as string]: `${index * 90}ms` }}>
               <div className="crm-card-top"><span className="crm-number">0{index + 1}</span><span>{trigger}</span></div>
               <h3>{title}</h3>
               <p>{detail}</p>
-              <blockquote>{message}</blockquote>
+              <blockquote><span className="typing" aria-hidden="true"><i /><i /><i /></span><span className="text">{message}</span></blockquote>
             </article>
           ))}
         </div>
-        <div className="section-action">{cta("Quero conhecer o CRM")}</div>
+        <div className="section-action" data-reveal>{cta("Quero conhecer o CRM")}</div>
       </div></section>
       <section id="recursos" className="feature capabilities-section"><div className="wrap">
-        <div className="section-intro">
+        <div className="section-intro" data-reveal>
           <span className="eyebrow">Gestão da barbearia</span>
           <h2>O que entra na operação, <em>do corte ao fechamento.</em></h2>
           <p>Recursos previstos para conectar o agendamento, o atendimento e a gestão em um só app.</p>
         </div>
         <div className="capability-grid">
-          {capabilities.map(({ name, description }) => (
-            <article className="capability-card" key={name}>
-              <span aria-hidden="true">✓</span>
+          {capabilities.map(({ name, description }, index) => (
+            <article className="capability-card glow" key={name} data-reveal style={{ ["--d" as string]: `${(index % 2) * 80 + Math.floor(index / 2) * 60}ms` }}>
+              <span aria-hidden="true"><Icon name="check" /></span>
               <div><h3>{name}</h3><p>{description}</p></div>
             </article>
           ))}
@@ -233,7 +283,7 @@ export default function Home() {
       </div></section>
       <section id="indicadores" className="feature tint"><div className="wrap columns">
         <Phone />
-        <div className="copy">
+        <div className="copy" data-reveal>
           <span className="eyebrow">Indicadores de performance</span>
           <h2>Entenda o movimento da sua barbearia. <em>Decida com clareza.</em></h2>
           <p>Veja como seus clientes voltam, como a agenda está ocupada e onde vale ajustar a operação.</p>
@@ -242,7 +292,7 @@ export default function Home() {
         </div>
       </div></section>
       <section id="tempo-real" className="feature"><div className="wrap columns">
-        <div className="copy">
+        <div className="copy" data-reveal>
           <span className="eyebrow">Dados em tempo real</span>
           <h2>Decida com os <em>números da sua barbearia</em> na mão.</h2>
           <p>Visualize atendimentos, receitas e o movimento da equipe. Acompanhe o caminho de cada visita, da reserva à comanda.</p>
@@ -251,7 +301,7 @@ export default function Home() {
         <Dashboard active={active} change={setActive} />
       </div></section>
       <section id="planos" className="plans wrap">
-        <div className="plan-card">
+        <div className="plan-card glow" data-reveal>
           <span className="eyebrow">Barbermark</span>
           <h2>Seu próximo passo para uma barbearia <em>mais organizada.</em></h2>
           <p>Converse com a equipe sobre a Barbermark e saiba como agenda, caixa e CRM se encaixam na rotina da sua barbearia.</p>
