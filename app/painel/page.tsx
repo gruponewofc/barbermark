@@ -6,7 +6,9 @@ import { createPortal } from "react-dom";
 import type { FormEvent, ReactNode } from "react";
 import { Effects, Icon, type IconName } from "../effects";
 import { canContact, render, segmentClients, TRIGGERS, type Appointment as EngineAppointment, type RuleTrigger, type Segment } from "../../lib/crm/engine";
-import { coverage, freeSlots, planUsage, subStatus, PAYMENT_LABEL, ROLE_LABEL, type PaymentMethod, type Role } from "../../lib/crm/access";
+import { coverage, planUsage, subStatus, PAYMENT_LABEL, ROLE_LABEL, type PaymentMethod, type Role } from "../../lib/crm/access";
+import { chargeStatus } from "../../lib/crm/billing";
+import { at as atTime, DEFAULT_HOURS, dayOffRange, openSlots, parseHours, slotProblem, waitlistMatches, WEEKDAYS, workWindow, type Block, type WeekHours } from "../../lib/crm/schedule";
 import "../motion.css";
 import "./painel.css";
 
@@ -17,13 +19,14 @@ type Settings = {
   reminderEnabled: boolean; reminderMinutes: number; reminderTemplate: string;
   returnEnabled: boolean; returnGraceDays: number; returnMinVisits: number; returnTemplate: string;
   birthdayEnabled: boolean; birthdayDiscount: string; birthdayTemplate: string;
+  billingEnabled?: boolean; billingDaysBefore?: number; billingProvider?: string;
 };
 type Client = {
   id: string; name: string; phone: string; birthday: string | null; consent: boolean; optedOutAt: string | null;
   visits: number; lastVisit: string | null; intervalDays: number | null; returnDueAt: string | null; email?: string | null;
 };
 type Service = { id: string; name: string; durationMin: number; priceCents: number; removedAt?: string | null };
-type Professional = { id: string; name: string; removedAt?: string | null; commissionPct?: number; email?: string | null };
+type Professional = { id: string; name: string; removedAt?: string | null; commissionPct?: number; email?: string | null; workHours?: string | null };
 const current = <T extends { removedAt?: string | null }>(rows: T[]) => rows.filter((r) => !r.removedAt);
 type Appointment = {
   id: string; clientId: string; startsAt: string; status: string; serviceId: string; professionalId: string;
@@ -44,16 +47,21 @@ type Plan = { id: string; name: string; description?: string | null; priceCents:
 type Sub = { id: string; clientId: string; planId: string; planName: string; startedAt: string; renewsAt: string; lastPaidAt: string | null; status: string };
 type RuleRow = { id: string; name: string; trigger: RuleTrigger; offset: number; serviceId: string | null; professionalId: string | null; message: string; enabled: boolean };
 type Member = { id: string; name: string; email: string; role: string };
+type Wait = { id: string; clientId: string; serviceId: string; professionalId: string | null; day: string; fromTime: string; toTime: string; status: string };
+type Product = { id: string; name: string; priceCents: number; costCents: number; stock: number; minStock: number; removedAt?: string | null };
+type Move = { id: string; productId: string; kind: string; qty: number; unitCents: number; costCents: number; clientId: string | null; appointmentId: string | null; professionalId: string | null; paymentMethod: string | null; at: string };
+type Charge = { id: string; clientId: string; subscriptionId: string | null; amountCents: number; description: string; status: string; dueAt: string; paidAt: string | null; provider: string; pixCode: string | null; payUrl: string | null; createdAt: string };
 type Viewer = { role: Role; professionalId?: string | null; clientId?: string | null };
 type Dashboard = {
   shop: { id: string; name: string; timezone: string } | null;
   settings: Settings; clients: Client[]; services: Service[]; professionals: Professional[];
   appointments: Appointment[]; messages: Message[]; campaigns: Campaign[];
   plans: Plan[]; subscriptions: Sub[]; rules: RuleRow[]; members: Member[];
+  blocks: Block[]; waitlist: Wait[]; products: Product[]; stockMoves: Move[]; charges: Charge[];
   viewer: Viewer; realRole: Role;
 };
 type Act = (payload: Record<string, unknown>, success?: string) => Promise<Dashboard | false>;
-type View = "inicio" | "agenda" | "conversas" | "clientes" | "campanhas" | "automacoes" | "planos" | "financeiro" | "cadastros";
+type View = "inicio" | "agenda" | "conversas" | "clientes" | "campanhas" | "automacoes" | "planos" | "produtos" | "financeiro" | "cadastros";
 
 const VIEWS: { id: View; label: string; short: string; icon: IconName; roles: Role[] }[] = [
   { id: "inicio", label: "Início", short: "Início", icon: "home", roles: ["dono", "recepcao", "barbeiro"] },
@@ -62,12 +70,13 @@ const VIEWS: { id: View; label: string; short: string; icon: IconName; roles: Ro
   { id: "clientes", label: "Clientes", short: "Clientes", icon: "users", roles: ["dono", "recepcao"] },
   { id: "campanhas", label: "Campanhas", short: "Promoções", icon: "megaphone", roles: ["dono", "recepcao"] },
   { id: "automacoes", label: "Automações", short: "Robôs", icon: "bolt", roles: ["dono"] },
-  { id: "planos", label: "Planos", short: "Planos", icon: "card", roles: ["dono", "recepcao"] },
+  { id: "planos", label: "Planos e cobranças", short: "Planos", icon: "card", roles: ["dono", "recepcao"] },
+  { id: "produtos", label: "Produtos e estoque", short: "Estoque", icon: "box", roles: ["dono", "recepcao"] },
   { id: "financeiro", label: "Financeiro", short: "Caixa", icon: "money", roles: ["dono"] },
   { id: "cadastros", label: "Serviços e equipe", short: "Equipe", icon: "scissors", roles: ["dono"] },
 ];
 
-const KIND_LABEL: Record<string, string> = { lembrete: "Lembrete", retorno: "Retorno", aniversario: "Aniversário", campanha: "Campanha", manual: "Mensagem", automacao: "Automação", cliente: "Cliente" };
+const KIND_LABEL: Record<string, string> = { lembrete: "Lembrete", retorno: "Retorno", aniversario: "Aniversário", campanha: "Campanha", manual: "Mensagem", automacao: "Automação", cliente: "Cliente", espera: "Lista de espera", cobranca: "Cobrança" };
 const STATUS_LABEL: Record<string, string> = { agendado: "Agendado", confirmado: "Confirmado", concluido: "Concluído", cancelado: "Cancelado", faltou: "Faltou" };
 const REPLY_DEFAULT: Record<string, string> = { confirmar: "Sim, confirmado", cancelar: "Não vou conseguir ir", parar: "Parar" };
 const SEGMENTS: { value: Segment; label: string }[] = [
@@ -246,6 +255,7 @@ export default function Painel() {
         {shown === "campanhas" && <Campanhas {...props} />}
         {shown === "automacoes" && <Automacoes key={JSON.stringify(data.settings)} {...props} />}
         {shown === "planos" && <Planos {...props} />}
+        {shown === "produtos" && <Produtos {...props} />}
         {shown === "financeiro" && <Financeiro {...props} />}
         {shown === "cadastros" && <Cadastros {...props} />}
       </main>
@@ -330,6 +340,7 @@ function Inicio({ data, now, busy, openChat, setView }: Props) {
     <Head eyebrow={longDay(today)} title={<>{hello}, <em>{data.shop!.name}</em>.</>}>
       <button type="button" className="cta" onClick={() => setView("agenda")}><Icon name="plus" /> Novo horário</button>
     </Head>
+    <Alerts data={data} now={now} setView={setView} />
     <div className="pn-kpis">
       <Kpi icon="calendar" label="Atendimentos hoje" value={String(todays.filter((a) => a.status !== "faltou").length)} note={`${todays.filter((a) => a.status === "concluido").length} concluídos`} />
       {boss
@@ -416,9 +427,17 @@ function Agenda({ data, now, act, busy, openChat }: Props) {
     : data.professionals.filter((p) => !p.removedAt || list.some((a) => a.professionalId === p.id));
   const closeDraft = useCallback(() => setDraft(null), []);
   const closeOpen = useCallback(() => setOpen(null), []);
+  const [blocking, setBlocking] = useState(false);
+  const [openBlock, setOpenBlock] = useState<Block | null>(null);
+  const [waiting, setWaiting] = useState(false);
+  const staff = data.viewer.role === "dono" || data.viewer.role === "recepcao";
+  // Pedaços do dia fora do expediente, folga e bloqueios, em minutos, para desenhar na coluna.
+  const dayStart = atTime(day, "00:00");
+  const span = (fromMin: number, toMin: number) => ({ top: (Math.max(fromMin, DAY_START) - DAY_START) / 60 * HOUR_PX, height: Math.max(0, (Math.min(toMin, DAY_END) - Math.max(fromMin, DAY_START)) / 60 * HOUR_PX) });
+  const blocksOf = (pid: string) => (data.blocks ?? []).filter((b) => b.professionalId === pid && Date.parse(b.startsAt) < dayStart + DAY && Date.parse(b.endsAt) > dayStart);
 
   function pickSlot(e: React.MouseEvent<HTMLDivElement>, professionalId: string) {
-    if ((e.target as HTMLElement).closest(".pn-appt")) return;
+    if ((e.target as HTMLElement).closest(".pn-appt, .pn-block")) return;
     if (data.professionals.find((p) => p.id === professionalId)?.removedAt) return;
     const r = e.currentTarget.getBoundingClientRect();
     const min = DAY_START + Math.floor(((e.clientY - r.top) / HOUR_PX) * 60 / 15) * 15;
@@ -433,6 +452,8 @@ function Agenda({ data, now, act, busy, openChat }: Props) {
         <button type="button" className={"mini" + (day === today ? " on" : "")} onClick={() => setDay(today)}>Hoje</button>
         <button type="button" className="pn-icon-btn" aria-label="Próximo dia" onClick={() => setDay(shiftDay(day, 1))}><Icon name="right" size={18} /></button>
       </div>
+      <button type="button" className="mini" onClick={() => setBlocking(true)}><Icon name="lock" /> Bloquear horário</button>
+      {staff && <button type="button" className="mini" onClick={() => setWaiting(true)}><Icon name="list" /> Lista de espera</button>}
       <button type="button" className="cta" onClick={() => setDraft({ professionalId: data.viewer.professionalId ?? current(data.professionals)[0]?.id ?? "", time: "10:00" })}><Icon name="plus" /> Novo horário</button>
     </Head>
     <div className="pn-agenda-sum">
@@ -446,7 +467,17 @@ function Agenda({ data, now, act, busy, openChat }: Props) {
         <div className="pn-cal-head"><span />{cols.map((p) => <b key={p.id}><span className="avatar sm">{initials(p.name)}</span>{p.name}</b>)}</div>
         <div className="pn-cal-body" style={{ height: ((DAY_END - DAY_START) / 60) * HOUR_PX }}>
           <div className="pn-hours">{hours.map((h) => <small key={h} style={{ top: (h * 60 - DAY_START) / 60 * HOUR_PX }}>{String(h).padStart(2, "0")}:00</small>)}</div>
-          {cols.map((p) => <div key={p.id} className="pn-col" onClick={(e) => pickSlot(e, p.id)}>
+          {cols.map((p) => {
+            const win = workWindow(parseHours(p.workHours), day, data.blocks ?? [], p.id);
+            return <div key={p.id} className="pn-col" onClick={(e) => pickSlot(e, p.id)}>
+            {!win ? <div className="pn-off full" style={span(DAY_START, DAY_END)}><span>{blocksOf(p.id).some((b) => b.kind === "folga") ? blocksOf(p.id).find((b) => b.kind === "folga")!.reason || "Folga" : "Não trabalha neste dia"}</span></div> : <>
+              {win[0] > DAY_START && <div className="pn-off" style={span(DAY_START, win[0])} />}
+              {win[1] < DAY_END && <div className="pn-off" style={span(win[1], DAY_END)} />}
+              {blocksOf(p.id).filter((b) => b.kind !== "folga").map((b) => {
+                const from = Math.max(0, (Date.parse(b.startsAt) - dayStart) / 60_000), to = Math.min(24 * 60, (Date.parse(b.endsAt) - dayStart) / 60_000);
+                return <button type="button" key={b.id} className="pn-block" style={span(from, to)} onClick={() => setOpenBlock(b)}><Icon name="lock" /> {b.reason || "Bloqueado"}</button>;
+              })}
+            </>}
             {list.filter((a) => a.professionalId === p.id).map((a) => {
               const top = (minutesOfDay(a.startsAt) - DAY_START) / 60 * HOUR_PX;
               const h = Math.max(26, a.durationMin / 60 * HOUR_PX - 4);
@@ -455,12 +486,26 @@ function Agenda({ data, now, act, busy, openChat }: Props) {
                 <b>{name(a.clientId)}</b><small>{hhmm(a.startsAt)} · {a.serviceName}</small>
               </button>;
             })}
-          </div>)}
+          </div>;
+          })}
           {day === today && nowMin >= DAY_START && nowMin <= DAY_END && <div className="pn-now" style={{ top: (nowMin - DAY_START) / 60 * HOUR_PX }}><span>{hhmm(new Date(now).toISOString())}</span></div>}
         </div>
       </div>
     </section>
+    {staff && <Waitlist data={data} now={now} busy={busy} act={act} onAdd={() => setWaiting(true)} />}
     {draft && <NewBooking data={data} day={day} draft={draft} busy={busy} act={act} onClose={closeDraft} />}
+    {blocking && <BlockForm data={data} day={day} busy={busy} act={act} onClose={() => setBlocking(false)} />}
+    {waiting && <WaitForm data={data} day={day} busy={busy} act={act} onClose={() => setWaiting(false)} />}
+    {openBlock && <Drawer title={openBlock.kind === "folga" ? "Folga" : "Horário bloqueado"} onClose={() => setOpenBlock(null)}>
+      <div className="pn-detail">
+        <dl>
+          <dt>Barbeiro</dt><dd>{data.professionals.find((p) => p.id === openBlock.professionalId)?.name}</dd>
+          <dt>Quando</dt><dd>{shortDate(openBlock.startsAt)} {hhmm(openBlock.startsAt)} até {shortDate(openBlock.endsAt)} {hhmm(openBlock.endsAt)}</dd>
+          <dt>Motivo</dt><dd>{openBlock.reason || "—"}</dd>
+        </dl>
+        <button type="button" className="mini danger" disabled={busy} onClick={async () => { if (await act({ action: "remover_bloqueio", blockId: openBlock.id }, "Horário liberado.")) setOpenBlock(null); }}>Liberar este horário</button>
+      </div>
+    </Drawer>}
     {open && <AppointmentDrawer appt={open} data={data} now={now} client={data.clients.find((c) => c.id === open.clientId)} busy={busy} act={act} openChat={openChat} onClose={closeOpen} />}
   </>;
 }
@@ -477,6 +522,9 @@ function AppointmentDrawer({ appt, data, now, client, busy, act, openChat, onClo
   const photo = parseAttachment(appt.referencePhoto);
   const usePlan = method === "plano";
   const canChat = data.viewer.role === "dono" || data.viewer.role === "recepcao";
+  const sold = (data.stockMoves ?? []).filter((m) => m.kind === "venda" && m.appointmentId === appt.id);
+  const [selling, setSelling] = useState(false);
+  if (selling) return <SellForm data={data} appointment={appt} busy={busy} act={act} onClose={() => setSelling(false)} />;
   return <Drawer title="Atendimento" onClose={onClose}>
     <div className="pn-detail">
       <div className="pn-detail-top"><span className="avatar">{initials(name)}</span><div><b>{name}</b><small>{phoneView(client?.phone ?? "")}</small></div><span className={`tag ${appt.status}`}>{STATUS_LABEL[appt.status]}</span></div>
@@ -488,6 +536,11 @@ function AppointmentDrawer({ appt, data, now, client, busy, act, openChat, onClo
         {appt.paymentMethod && <><dt>Pagamento</dt><dd>{PAYMENT_LABEL[appt.paymentMethod as PaymentMethod] ?? appt.paymentMethod}</dd></>}
       </dl>
       {photo && <div className="pn-ref"><small>Foto de referência que o cliente mandou</small><AttachmentView a={photo} /></div>}
+      {(sold.length > 0 || (data.products ?? []).length > 0) && <div className="pn-sold">
+        <small>Produtos neste atendimento</small>
+        {sold.map((m) => <span key={m.id} className="tag confirmado">{m.qty}× {data.products.find((p) => p.id === m.productId)?.name} · {money(m.unitCents * m.qty)}</span>)}
+        {appt.status !== "cancelado" && <button type="button" className="mini" onClick={() => setSelling(true)}><Icon name="box" /> Vender produto</button>}
+      </div>}
       {active(appt) && <>
         <div className="pn-pay" role="radiogroup" aria-label="Forma de pagamento">
           {cov?.covered && <button type="button" role="radio" aria-checked={usePlan} className={"pn-chip" + (usePlan ? " on" : "")} onClick={() => setMethod("plano")}>Usar plano</button>}
@@ -516,6 +569,11 @@ function AppointmentDrawer({ appt, data, now, client, busy, act, openChat, onClo
 }
 
 function NewBooking({ data, day, draft, busy, act, onClose }: { data: Dashboard; day: string; draft: { professionalId: string; time: string }; busy: boolean; act: Act; onClose: () => void }) {
+  const [pick, setPick] = useState({ pro: draft.professionalId, day, time: draft.time, service: current(data.services)[0]?.id ?? "" });
+  const proRow = data.professionals.find((p) => p.id === pick.pro);
+  const svcRow = data.services.find((s) => s.id === pick.service);
+  const problem = proRow && svcRow && pick.day && pick.time
+    ? slotProblem(proRow.id, atTime(pick.day, pick.time), svcRow.durationMin, parseHours(proRow.workHours), data.blocks ?? [], data.appointments) : null;
   const services = current(data.services);
   const team = current(data.professionals);
   const ready = data.clients.length && services.length && team.length;
@@ -529,13 +587,14 @@ function NewBooking({ data, day, draft, busy, act, onClose }: { data: Dashboard;
   return <Drawer title="Novo horário" onClose={onClose}>
     {!ready ? <p className="pn-muted">Cadastre ao menos um cliente, um serviço e um barbeiro.</p> : <form className="pn-form" onSubmit={submit}>
       <label>Cliente<select id="nb-client" name="clientId" required>{[...data.clients].sort((a, b) => a.name.localeCompare(b.name, "pt-BR")).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
-      <label>Serviço<select id="nb-service" name="serviceId" required>{services.map((s) => <option key={s.id} value={s.id}>{s.name} · {s.durationMin} min · {priceLabel(s.priceCents)}</option>)}</select></label>
+      <label>Serviço<select id="nb-service" name="serviceId" required value={pick.service} onChange={(e) => setPick({ ...pick, service: e.target.value })}>{services.map((s) => <option key={s.id} value={s.id}>{s.name} · {s.durationMin} min · {priceLabel(s.priceCents)}</option>)}</select></label>
       <label>Valor combinado (opcional)<div className="pn-money"><span>R$</span><input id="nb-price" name="price" inputMode="decimal" placeholder="usa o preço do serviço" pattern="[0-9.]*([,][0-9]{1,2})?" /></div></label>
-      <label>Barbeiro<select id="nb-pro" name="professionalId" defaultValue={draft.professionalId} required>{team.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
+      <label>Barbeiro<select id="nb-pro" name="professionalId" value={pick.pro} onChange={(e) => setPick({ ...pick, pro: e.target.value })} required>{team.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
       <div className="pn-pair">
-        <label>Dia<input id="nb-date" type="date" name="date" defaultValue={day} required /></label>
-        <label>Hora<input id="nb-time" type="time" name="time" step={300} defaultValue={draft.time} required /></label>
+        <label>Dia<input id="nb-date" type="date" name="date" value={pick.day} onChange={(e) => setPick({ ...pick, day: e.target.value })} required /></label>
+        <label>Hora<input id="nb-time" type="time" name="time" step={300} value={pick.time} onChange={(e) => setPick({ ...pick, time: e.target.value })} required /></label>
       </div>
+      {problem && <p className={"pn-warn" + (problem.startsWith("Fora do expediente") ? "" : " bad")}><Icon name="alert" /> {problem}{problem.startsWith("Fora do expediente") ? " Dá para encaixar mesmo assim." : ""}</p>}
       <p className="pn-muted small">Se o cliente autorizou mensagens, o CRM manda o lembrete pelo WhatsApp antes do horário.</p>
       <button className="cta" disabled={busy}>Marcar horário</button>
     </form>}
@@ -1011,6 +1070,7 @@ function Cadastros({ data, busy, act }: Props) {
   const [confirm, setConfirm] = useState<string | null>(null);
   const [pro, setPro] = useState<Professional | null>(null);
   const closePro = () => setPro(null);
+  const [hoursOf, setHoursOf] = useState<Professional | null>(null);
   return <>
     <Head eyebrow="Cadastros" title="Serviços e equipe" />
     <div className="pn-grid2">
@@ -1043,6 +1103,7 @@ function Cadastros({ data, busy, act }: Props) {
         <ul className="pn-services">{team.map((p) => {
           const done = data.appointments.filter((a) => a.professionalId === p.id && a.status === "concluido").length;
           return <li key={p.id}><span className="avatar sm">{initials(p.name)}</span><div><b>{p.name}</b><small>{done} atendimentos · comissão {p.commissionPct ?? 40}%{p.email ? ` · entra com ${p.email}` : ""}</small></div>
+            <button type="button" className="mini" onClick={() => setHoursOf(p)}><Icon name="clock" /> Expediente</button>
             <button type="button" className="pn-icon-btn sm" aria-label={`Editar ${p.name}`} title="Comissão e login" onClick={() => setPro(p)}><Icon name="edit" /></button>
             {confirm === p.id
               ? <span className="pn-actions"><button type="button" className="mini danger" disabled={busy} onClick={async () => { if (await act({ action: "remover_profissional", professionalId: p.id }, `${p.name} saiu da equipe. O histórico continua.`)) setConfirm(null); }}>Remover</button><button type="button" className="mini" onClick={() => setConfirm(null)}>Não</button></span>
@@ -1075,6 +1136,7 @@ function Cadastros({ data, busy, act }: Props) {
       </form>
     </section>
     <Reset busy={busy} act={act} />
+    {hoursOf && <ScheduleForm data={data} pro={hoursOf} busy={busy} act={act} onClose={() => setHoursOf(null)} />}
     {pro && <Drawer title={pro.name} onClose={closePro}>
       <form className="pn-form" onSubmit={async (e) => {
         e.preventDefault();
@@ -1215,6 +1277,7 @@ function Planos({ data, now, busy, act }: Props) {
         {!subs.length && <li className="pn-muted">Ninguém assina ainda.</li>}
       </ul>
     </section>
+    <Charges data={data} now={now} busy={busy} act={act} />
     {editing && <PlanForm data={data} plan={editing === "novo" ? null : editing} busy={busy} act={act} onClose={closeEdit} />}
     {adding && <Drawer title="Nova assinatura" onClose={closeAdd}>
       <form className="pn-form" onSubmit={async (e) => { e.preventDefault(); if (await act({ action: "assinar_plano", clientId: field(e, "clientId"), planId: field(e, "planId") }, "Assinatura criada.")) setAdding(false); }}>
@@ -1277,7 +1340,11 @@ function Financeiro({ data, now }: Props) {
   const paidPlans = data.subscriptions.filter((x) => x.lastPaidAt && inPeriod(x.lastPaidAt));
   const plansIn = paidPlans.reduce((s, x) => s + (data.plans.find((p) => p.id === x.planId)?.priceCents ?? 0), 0);
   const paying = done.filter((a) => a.paymentMethod !== "plano");
-  const byMethod = (["pix", "credito", "debito", "dinheiro"] as PaymentMethod[]).map((m) => ({ m, v: paying.filter((a) => (a.paymentMethod ?? "pix") === m).reduce((s, a) => s + a.priceCents, 0) }));
+  const sales = (data.stockMoves ?? []).filter((m) => m.kind === "venda" && inPeriod(m.at));
+  const productsIn = sales.reduce((s, m) => s + m.unitCents * m.qty, 0);
+  const productProfit = sales.reduce((s, m) => s + (m.unitCents - m.costCents) * m.qty, 0);
+  const byMethod = (["pix", "credito", "debito", "dinheiro"] as PaymentMethod[]).map((m) => ({ m,
+    v: paying.filter((a) => (a.paymentMethod ?? "pix") === m).reduce((s, a) => s + a.priceCents, 0) + sales.filter((x) => (x.paymentMethod ?? "pix") === m).reduce((s, x) => s + x.unitCents * x.qty, 0) }));
   const maxMethod = Math.max(1, ...byMethod.map((x) => x.v));
   const pros = data.professionals.filter((p) => !p.removedAt || done.some((a) => a.professionalId === p.id)).map((p) => {
     const mine = done.filter((a) => a.professionalId === p.id);
@@ -1292,10 +1359,10 @@ function Financeiro({ data, now }: Props) {
       </div>
     </Head>
     <div className="pn-kpis">
-      <Kpi icon="money" label="Entrou no caixa" value={money(services + plansIn)} note={`${money(services)} em atendimentos + ${money(plansIn)} em planos`} />
-      <Kpi icon="calendar" label="Atendimentos" value={String(done.length)} note={`${done.filter((a) => a.paymentMethod === "plano").length} pelo plano`} />
-      <Kpi icon="chart" label="Ticket médio" value={money(paying.length ? Math.round(services / paying.length) : 0)} note="dos atendimentos pagos" />
-      <Kpi icon="users" label="Comissões a pagar" value={money(commissions)} note={`sobra ${money(services + plansIn - commissions)}`} />
+      <Kpi icon="money" label="Entrou no caixa" value={money(services + plansIn + productsIn)} note={`${money(services)} atendimentos + ${money(plansIn)} planos + ${money(productsIn)} produtos`} />
+      <Kpi icon="calendar" label="Atendimentos" value={String(done.length)} note={`ticket médio ${money(paying.length ? Math.round(services / paying.length) : 0)} · ${done.filter((a) => a.paymentMethod === "plano").length} pelo plano`} />
+      <Kpi icon="box" label="Produtos vendidos" value={money(productsIn)} note={`lucro de ${money(productProfit)}`} />
+      <Kpi icon="users" label="Comissões a pagar" value={money(commissions)} note={`sobra ${money(services + plansIn + productsIn - commissions)}`} />
     </div>
     <div className="pn-grid2">
       <section className="pn-card glow">
@@ -1415,7 +1482,7 @@ function ClientBooking({ data, now, busy, act, say, me, onDone }: Props & { me: 
   const seen = new Map<string, string>();
   if (service) {
     for (const p of proId === "qualquer" ? pros : pros.filter((x) => x.id === proId)) {
-      for (const t of freeSlots(day, service.durationMin, p.id, data.appointments, now)) if (!seen.has(t)) seen.set(t, p.id);
+      for (const t of openSlots(day, service.durationMin, p.id, parseHours(p.workHours), data.blocks ?? [], data.appointments, now)) if (!seen.has(t)) seen.set(t, p.id);
     }
   }
   const slots = [...seen.entries()].sort().map(([time, pid]) => ({ time, proId: pid }));
@@ -1592,4 +1659,319 @@ function RuleForm({ data, draft, busy, act, onClose }: { data: Dashboard; draft:
       <button className="cta" disabled={busy}>{r.id ? "Salvar automação" : "Criar automação"}</button>
     </form>
   </Drawer>;
+}
+
+// ---------------------------------------------------------------------------
+// Bloqueios, folgas, expediente e lista de espera
+// ---------------------------------------------------------------------------
+function BlockForm({ data, day, busy, act, onClose }: { data: Dashboard; day: string; busy: boolean; act: Act; onClose: () => void }) {
+  const mineOnly = data.viewer.role === "barbeiro";
+  const team = mineOnly ? data.professionals.filter((p) => p.id === data.viewer.professionalId) : current(data.professionals);
+  const [allDay, setAllDay] = useState(false);
+  async function submit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const d = field(e, "day"), until = field(e, "until") || d;
+    const range = allDay ? dayOffRange(d, until) : { startsAt: new Date(atTime(d, field(e, "from"))).toISOString(), endsAt: new Date(atTime(d, field(e, "to"))).toISOString() };
+    if (await act({ action: "novo_bloqueio", professionalId: field(e, "pro"), ...range, reason: field(e, "reason"), kind: allDay ? "folga" : "bloqueio" }, allDay ? "Folga marcada na agenda." : "Horário bloqueado.")) onClose();
+  }
+  return <Drawer title="Bloquear horário" onClose={onClose}>
+    <form className="pn-form" onSubmit={submit}>
+      <label>Barbeiro<select id="bl-pro" name="pro">{team.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
+      <div className="pn-seg" role="radiogroup" aria-label="Tipo">
+        <button type="button" role="radio" aria-checked={!allDay} className={"pn-chip" + (!allDay ? " on" : "")} onClick={() => setAllDay(false)}>Algumas horas</button>
+        <button type="button" role="radio" aria-checked={allDay} className={"pn-chip" + (allDay ? " on" : "")} onClick={() => setAllDay(true)}>Dia inteiro / férias</button>
+      </div>
+      <div className="pn-pair">
+        <label>{allDay ? "De" : "Dia"}<input id="bl-day" type="date" name="day" defaultValue={day} required /></label>
+        {allDay && <label>Até<input id="bl-until" type="date" name="until" defaultValue={day} required /></label>}
+      </div>
+      {!allDay && <div className="pn-pair">
+        <label>Das<input id="bl-from" type="time" name="from" step={900} defaultValue="12:00" required /></label>
+        <label>Até<input id="bl-to" type="time" name="to" step={900} defaultValue="13:00" required /></label>
+      </div>}
+      <label>Motivo<input id="bl-reason" name="reason" maxLength={120} placeholder={allDay ? "Ex.: Férias, folga, curso" : "Ex.: Almoço, médico"} /></label>
+      <p className="pn-muted small">O horário some da marcação do cliente e da lista de espera. Quem já tem horário marcado nesse período continua marcado.</p>
+      <button className="cta" disabled={busy}>{allDay ? "Marcar folga" : "Bloquear"}</button>
+    </form>
+  </Drawer>;
+}
+
+function WaitForm({ data, day, busy, act, onClose }: { data: Dashboard; day: string; busy: boolean; act: Act; onClose: () => void }) {
+  async function submit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (await act({ action: "nova_espera", clientId: field(e, "client"), serviceId: field(e, "service"), professionalId: field(e, "pro") || null, day: field(e, "day"), from: field(e, "from"), to: field(e, "to") },
+      "Cliente na lista de espera. O CRM avisa pelo WhatsApp quando abrir vaga.")) onClose();
+  }
+  return <Drawer title="Lista de espera" onClose={onClose}>
+    <form className="pn-form" onSubmit={submit}>
+      <label>Cliente<select id="wt-client" name="client" required>{[...data.clients].sort((a, b) => a.name.localeCompare(b.name, "pt-BR")).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
+      <label>Serviço<select id="wt-service" name="service" required>{current(data.services).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></label>
+      <label>Barbeiro<select id="wt-pro" name="pro"><option value="">Qualquer um</option>{current(data.professionals).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
+      <label>Dia<input id="wt-day" type="date" name="day" defaultValue={day} required /></label>
+      <div className="pn-pair">
+        <label>A partir de<input id="wt-from" type="time" name="from" step={1800} defaultValue="09:00" required /></label>
+        <label>Até<input id="wt-to" type="time" name="to" step={1800} defaultValue="19:00" required /></label>
+      </div>
+      <p className="pn-muted small">Quando abrir uma vaga que sirva (alguém cancelou, por exemplo), o cliente recebe um aviso pelo WhatsApp e a vaga aparece aqui para marcar com um clique.</p>
+      <button className="cta" disabled={busy}>Colocar na lista de espera</button>
+    </form>
+  </Drawer>;
+}
+
+function Waitlist({ data, now, busy, act, onAdd }: { data: Dashboard; now: number; busy: boolean; act: Act; onAdd: () => void }) {
+  const today = dayKey(now);
+  const entries = (data.waitlist ?? []).filter((w) => w.status === "ativo" && w.day >= today);
+  const matches = waitlistMatches(entries.map((w) => ({ ...w, from: w.fromTime, to: w.toTime })), data.services, data.professionals, data.blocks ?? [], data.appointments, now);
+  const name = (id: string) => data.clients.find((c) => c.id === id)?.name ?? "Cliente";
+  const svc = (id: string) => data.services.find((s) => s.id === id)?.name ?? "";
+  const pro = (id: string | null) => (id ? data.professionals.find((p) => p.id === id)?.name ?? "" : "qualquer barbeiro");
+  return <section className="pn-card glow pn-wait">
+    <div className="pn-card-head"><div><small>Lista de espera</small><strong>{entries.length ? `${entries.length} esperando vaga` : "Ninguém esperando"}</strong></div>
+      <button type="button" className="mini" onClick={onAdd}><Icon name="plus" /> Adicionar</button></div>
+    <ul className="pn-next">
+      {entries.map((w) => {
+        const m = matches.find((x) => x.entry.id === w.id);
+        return <li key={w.id}>
+          <span className="avatar sm">{initials(name(w.clientId))}</span>
+          <div><b>{name(w.clientId)}</b><small>{svc(w.serviceId)} · {pro(w.professionalId)} · {shortDate(`${w.day}T12:00:00${OFFSET}`)} entre {w.fromTime} e {w.toTime}</small></div>
+          {m ? <button type="button" className="cta sm" disabled={busy} onClick={() => act({ action: "marcar_espera", entryId: w.id, professionalId: m.professionalId, startsAt: m.startsAt }, `Marcado: ${name(w.clientId)} às ${m.time} com ${pro(m.professionalId)}.`)}>
+            Vaga às {m.time} com {pro(m.professionalId)}: marcar</button>
+            : <span className="tag agendado">Aguardando vaga</span>}
+          <button type="button" className="pn-icon-btn sm" aria-label="Tirar da lista" disabled={busy} onClick={() => act({ action: "remover_espera", entryId: w.id }, "Tirado da lista de espera.")}><Icon name="x" /></button>
+        </li>;
+      })}
+      {!entries.length && <li className="pn-muted">Quando não tiver horário pro cliente, coloque ele aqui: o CRM avisa sozinho quando abrir vaga.</li>}
+    </ul>
+  </section>;
+}
+
+function ScheduleForm({ data, pro, busy, act, onClose }: { data: Dashboard; pro: Professional; busy: boolean; act: Act; onClose: () => void }) {
+  const [hours, setHours] = useState<WeekHours>(() => parseHours(pro.workHours));
+  const offs = (data.blocks ?? []).filter((b) => b.professionalId === pro.id && b.kind === "folga").sort((a, b) => a.startsAt.localeCompare(b.startsAt));
+  const setDay = (d: string, v: [string, string] | null) => setHours((h) => ({ ...h, [d]: v }));
+  return <Drawer title={`Expediente de ${pro.name}`} onClose={onClose}>
+    <form className="pn-form" onSubmit={async (e) => { e.preventDefault(); if (await act({ action: "salvar_expediente", professionalId: pro.id, hours }, `Expediente de ${pro.name} salvo.`)) onClose(); }}>
+      <div className="pn-week">
+        {[1, 2, 3, 4, 5, 6, 0].map((n) => {
+          const d = String(n), v = hours[d];
+          return <div key={d} className={"pn-weekday" + (v ? "" : " off")}>
+            <label className="pn-check"><input type="checkbox" checked={!!v} onChange={(e) => setDay(d, e.target.checked ? (DEFAULT_HOURS[d] ?? ["09:00", "18:00"]) : null)} /> {WEEKDAYS[n]}</label>
+            {v ? <span className="pn-times">
+              <input type="time" step={900} aria-label={`${WEEKDAYS[n]} começa`} value={v[0]} onChange={(e) => setDay(d, [e.target.value, v[1]])} />
+              <span>às</span>
+              <input type="time" step={900} aria-label={`${WEEKDAYS[n]} termina`} value={v[1]} onChange={(e) => setDay(d, [v[0], e.target.value])} />
+            </span> : <span className="pn-muted small">Folga</span>}
+          </div>;
+        })}
+      </div>
+      <button className="cta" disabled={busy}>Salvar expediente</button>
+    </form>
+    <div className="pn-offs">
+      <h3>Folgas e férias</h3>
+      <ul className="pn-services">{offs.map((b) => <li key={b.id}><span className="pn-kpi-icon"><Icon name="calendar" /></span>
+        <div><b>{b.reason || "Folga"}</b><small>{shortDate(b.startsAt)} até {shortDate(b.endsAt)}</small></div>
+        <button type="button" className="mini danger" disabled={busy} onClick={() => act({ action: "remover_bloqueio", blockId: b.id }, "Folga removida.")}>Remover</button></li>)}
+        {!offs.length && <li className="pn-muted">Nenhuma folga marcada.</li>}</ul>
+      <form className="pn-form pn-inline-form" onSubmit={async (e) => {
+        e.preventDefault(); const form = e.currentTarget;
+        if (await act({ action: "novo_bloqueio", professionalId: pro.id, ...dayOffRange(field(e, "from"), field(e, "to") || field(e, "from")), reason: field(e, "reason") || "Folga", kind: "folga" }, "Folga marcada.")) form.reset();
+      }}>
+        <div className="pn-pair">
+          <label>De<input type="date" name="from" required /></label>
+          <label>Até<input type="date" name="to" required /></label>
+        </div>
+        <label>Motivo<input name="reason" maxLength={120} placeholder="Ex.: Férias" /></label>
+        <button className="mini" disabled={busy}><Icon name="plus" /> Marcar folga</button>
+      </form>
+    </div>
+  </Drawer>;
+}
+
+// ---------------------------------------------------------------------------
+// Produtos e estoque
+// ---------------------------------------------------------------------------
+function Produtos({ data, now, busy, act }: Props) {
+  const boss = data.viewer.role === "dono";
+  const items = current(data.products ?? []);
+  const low = items.filter((p) => p.stock <= p.minStock);
+  const [editing, setEditing] = useState<Product | "novo" | null>(null);
+  const [selling, setSelling] = useState<Product | null>(null);
+  const [restock, setRestock] = useState<Product | null>(null);
+  const month = dayKey(now).slice(0, 7);
+  const sales = (data.stockMoves ?? []).filter((m) => m.kind === "venda");
+  const monthSales = sales.filter((m) => dayKey(m.at).slice(0, 7) === month);
+  const revenue = monthSales.reduce((s, m) => s + m.unitCents * m.qty, 0);
+  const margin = monthSales.reduce((s, m) => s + (m.unitCents - m.costCents) * m.qty, 0);
+  const stockValue = items.reduce((s, p) => s + p.costCents * p.stock, 0);
+  const pname = (id: string) => data.products.find((p) => p.id === id)?.name ?? "Produto";
+  const cname = (id: string | null) => (id ? data.clients.find((c) => c.id === id)?.name ?? "" : "Venda avulsa");
+  return <>
+    <Head eyebrow="Loja da barbearia" title="Produtos e estoque">
+      {boss && <button type="button" className="cta" onClick={() => setEditing("novo")}><Icon name="plus" /> Novo produto</button>}
+    </Head>
+    <div className="pn-kpis">
+      <Kpi icon="money" label="Vendas de produtos no mês" value={money(revenue)} note={`${monthSales.reduce((s, m) => s + m.qty, 0)} itens vendidos`} />
+      {boss && <Kpi icon="chart" label="Lucro nos produtos" value={money(margin)} note="venda menos custo" />}
+      {boss && <Kpi icon="box" label="Valor parado no estoque" value={money(stockValue)} note="pelo preço de custo" />}
+      <Kpi icon="alert" label="Estoque baixo" value={String(low.length)} note={low.length ? low.map((p) => p.name).join(", ") : "tudo abastecido"} />
+    </div>
+    <div className="pn-products">
+      {items.map((p) => {
+        const pct = Math.min(100, (p.stock / Math.max(1, p.minStock * 3)) * 100);
+        const isLow = p.stock <= p.minStock;
+        return <article key={p.id} className={"pn-card pn-product glow" + (isLow ? " low" : "")}>
+          <div className="pn-plan-top"><b>{p.name}</b>{boss && <button type="button" className="pn-icon-btn sm" aria-label={`Editar ${p.name}`} onClick={() => setEditing(p)}><Icon name="edit" /></button>}</div>
+          <strong>{money(p.priceCents)}</strong>
+          {boss && <small className="pn-muted">custo {money(p.costCents)} · lucro {money(p.priceCents - p.costCents)} por unidade</small>}
+          <div className="pn-stock"><div className="pn-meter"><i style={{ width: `${pct}%` }} /></div><span>{p.stock} em estoque{isLow ? ` · mínimo ${p.minStock}` : ""}</span></div>
+          {isLow && <span className="tag cancelado"><Icon name="alert" /> Repor estoque</span>}
+          <div className="pn-actions">
+            <button type="button" className="cta sm" disabled={busy || p.stock < 1} onClick={() => setSelling(p)}>Vender</button>
+            <button type="button" className="mini" onClick={() => setRestock(p)}><Icon name="plus" /> Entrada</button>
+          </div>
+        </article>;
+      })}
+      {!items.length && <p className="pn-muted">Nenhum produto ainda.{boss ? " Cadastre no botão “Novo produto”." : ""}</p>}
+    </div>
+    <section className="pn-card glow">
+      <div className="pn-card-head"><div><small>Últimas movimentações</small><strong>Vendas e entradas</strong></div></div>
+      <ul className="pn-next">{(data.stockMoves ?? []).slice(0, 15).map((m) => <li key={m.id}>
+        <span className={"pn-kpi-icon" + (m.kind === "venda" ? "" : " in")}><Icon name={m.kind === "venda" ? "money" : "box"} /></span>
+        <div><b>{m.qty}× {pname(m.productId)}</b><small>{m.kind === "venda" ? `${cname(m.clientId)} · ${PAYMENT_LABEL[(m.paymentMethod ?? "pix") as PaymentMethod]}` : "Entrada no estoque"} · {shortDate(m.at)} {hhmm(m.at)}</small></div>
+        {m.kind === "venda" ? <span className="pn-fin"><b>{money(m.unitCents * m.qty)}</b></span> : <span className="tag confirmado">+{m.qty}</span>}
+      </li>)}</ul>
+    </section>
+    {editing && <ProductForm product={editing === "novo" ? null : editing} busy={busy} act={act} onClose={() => setEditing(null)} />}
+    {selling && <SellForm data={data} product={selling} busy={busy} act={act} onClose={() => setSelling(null)} />}
+    {restock && <Drawer title={`Entrada: ${restock.name}`} onClose={() => setRestock(null)}>
+      <form className="pn-form" onSubmit={async (e) => {
+        e.preventDefault();
+        const cost = toCents(field(e, "cost"));
+        if (Number.isNaN(cost)) return;
+        if (await act({ action: "entrada_estoque", productId: restock.id, qty: Number(field(e, "qty")), costCents: cost ?? undefined }, "Estoque atualizado.")) setRestock(null);
+      }}>
+        <label>Quantidade que chegou<input id="rs-qty" name="qty" type="number" min={1} max={10000} defaultValue={10} required /></label>
+        <label>Custo por unidade (opcional)<div className="pn-money"><span>R$</span><input id="rs-cost" name="cost" inputMode="decimal" placeholder={(restock.costCents / 100).toFixed(2).replace(".", ",")} /></div></label>
+        <p className="pn-muted small">Hoje tem {restock.stock} em estoque.</p>
+        <button className="cta" disabled={busy}>Dar entrada</button>
+      </form>
+    </Drawer>}
+  </>;
+}
+
+function ProductForm({ product, busy, act, onClose }: { product: Product | null; busy: boolean; act: Act; onClose: () => void }) {
+  async function submit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const price = toCents(field(e, "price")), cost = toCents(field(e, "cost"));
+    if (price === null || Number.isNaN(price) || Number.isNaN(cost)) return;
+    const base = { name: field(e, "name"), priceCents: price, costCents: cost ?? 0, minStock: Number(field(e, "min") || 0) };
+    const payload = product ? { action: "editar_produto", productId: product.id, ...base } : { action: "novo_produto", ...base, stock: Number(field(e, "stock") || 0) };
+    if (await act(payload, product ? "Produto atualizado." : "Produto cadastrado.")) onClose();
+  }
+  const fmt = (c?: number) => (c !== undefined ? (c / 100).toFixed(2).replace(".", ",") : "");
+  return <Drawer title={product ? "Editar produto" : "Novo produto"} onClose={onClose}>
+    <form className="pn-form" onSubmit={submit}>
+      <label>Nome<input id="pd-name" name="name" required maxLength={80} defaultValue={product?.name} placeholder="Ex.: Pomada modeladora" /></label>
+      <div className="pn-pair">
+        <label>Preço de venda<div className="pn-money"><span>R$</span><input id="pd-price" name="price" required inputMode="decimal" defaultValue={fmt(product?.priceCents)} /></div></label>
+        <label>Custo<div className="pn-money"><span>R$</span><input id="pd-cost" name="cost" inputMode="decimal" defaultValue={fmt(product?.costCents)} placeholder="0,00" /></div></label>
+      </div>
+      <div className="pn-pair">
+        {!product && <label>Quantidade em estoque<input id="pd-stock" name="stock" type="number" min={0} defaultValue={0} /></label>}
+        <label>Avisar quando chegar a<input id="pd-min" name="min" type="number" min={0} defaultValue={product?.minStock ?? 3} /></label>
+      </div>
+      <button className="cta" disabled={busy}>{product ? "Salvar produto" : "Cadastrar produto"}</button>
+      {product && <button type="button" className="mini danger" disabled={busy} onClick={async () => { if (await act({ action: "remover_produto", productId: product.id }, "Produto tirado da loja.")) onClose(); }}>Tirar da loja</button>}
+    </form>
+  </Drawer>;
+}
+
+function SellForm({ data, product, appointment, busy, act, onClose }: { data: Dashboard; product?: Product | null; appointment?: Appointment; busy: boolean; act: Act; onClose: () => void }) {
+  const items = current(data.products ?? []).filter((p) => p.stock > 0);
+  const [productId, setProductId] = useState(product?.id ?? items[0]?.id ?? "");
+  const [qty, setQty] = useState(1);
+  const [method, setMethod] = useState<PaymentMethod>((appointment?.paymentMethod as PaymentMethod) || "pix");
+  const p = items.find((x) => x.id === productId);
+  return <Drawer title={appointment ? "Vender produto no atendimento" : "Vender produto"} onClose={onClose}>
+    <form className="pn-form" onSubmit={async (e) => {
+      e.preventDefault();
+      if (await act({ action: "venda_produto", productId, qty, paymentMethod: method === "plano" ? "pix" : method, appointmentId: appointment?.id ?? null, clientId: appointment ? undefined : field(e, "client") || null },
+        `Venda registrada: ${qty}× ${p?.name ?? ""}.`)) onClose();
+    }}>
+      <label>Produto<select id="sl-product" value={productId} onChange={(e) => setProductId(e.target.value)}>{items.map((x) => <option key={x.id} value={x.id}>{x.name} · {money(x.priceCents)} · {x.stock} no estoque</option>)}</select></label>
+      <label>Quantidade<input id="sl-qty" type="number" min={1} max={p?.stock ?? 1} value={qty} onChange={(e) => setQty(Math.max(1, Number(e.target.value)))} /></label>
+      {!appointment && <label>Cliente (opcional)<select id="sl-client" name="client"><option value="">Venda avulsa</option>{[...data.clients].sort((a, b) => a.name.localeCompare(b.name, "pt-BR")).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label>}
+      <div className="pn-pay" role="radiogroup" aria-label="Forma de pagamento">
+        {(["pix", "dinheiro", "credito", "debito"] as PaymentMethod[]).map((m) => <button key={m} type="button" role="radio" aria-checked={method === m} className={"pn-chip" + (method === m ? " on" : "")} onClick={() => setMethod(m)}>{PAYMENT_LABEL[m]}</button>)}
+      </div>
+      <button className="cta" disabled={busy || !p}>Vender {p ? money(p.priceCents * qty) : ""}</button>
+    </form>
+  </Drawer>;
+}
+
+// ---------------------------------------------------------------------------
+// Cobranças dos planos e alertas do dia
+// ---------------------------------------------------------------------------
+function Charges({ data, now, busy, act }: { data: Dashboard; now: number; busy: boolean; act: Act }) {
+  const boss = data.viewer.role === "dono";
+  const list = data.charges ?? [];
+  const name = (id: string) => data.clients.find((c) => c.id === id)?.name ?? "Cliente";
+  const st = (c: Charge) => chargeStatus(c, now);
+  const open = list.filter((c) => st(c) !== "pago" && st(c) !== "cancelado");
+  const paidMonth = list.filter((c) => c.status === "pago" && c.paidAt && dayKey(c.paidAt).slice(0, 7) === dayKey(now).slice(0, 7));
+  const [days, setDays] = useState(data.settings?.billingDaysBefore ?? 3);
+  const [copied, setCopied] = useState<string | null>(null);
+  const enabled = data.settings?.billingEnabled ?? true;
+  const subsNoCharge = data.subscriptions.filter((x) => x.status !== "cancelado" && !list.some((c) => c.subscriptionId === x.id && c.dueAt.slice(0, 10) === x.renewsAt.slice(0, 10) && c.status !== "cancelado"));
+  async function copy(c: Charge) {
+    try { await navigator.clipboard.writeText(c.pixCode ?? ""); setCopied(c.id); setTimeout(() => setCopied(null), 1800); } catch { setCopied(null); }
+  }
+  return <section className="pn-card glow pn-charges">
+    <div className="pn-card-head"><div><small>Cobrança automática</small><strong>Cobranças dos planos</strong></div>
+      <span className="pn-pill">Gateway: {data.settings?.billingProvider === "simulado" || !data.settings?.billingProvider ? "simulado (teste)" : data.settings.billingProvider}</span></div>
+    {boss && <div className="pn-billing">
+      <label className="pn-switch"><input type="checkbox" checked={enabled} disabled={busy} onChange={(e) => act({ action: "salvar_cobranca", billingEnabled: e.target.checked, billingDaysBefore: days }, e.target.checked ? "Cobrança automática ligada." : "Cobrança automática desligada.")} /><i /><span>{enabled ? "Ligada" : "Desligada"}</span></label>
+      <span>Gerar o Pix</span>
+      <input id="bl-days" type="number" min={0} max={15} value={days} onChange={(e) => setDays(Number(e.target.value))} aria-label="Dias antes do vencimento" />
+      <span>dias antes do vencimento e mandar pelo WhatsApp</span>
+      {days !== (data.settings?.billingDaysBefore ?? 3) && <button type="button" className="mini on" disabled={busy} onClick={() => act({ action: "salvar_cobranca", billingEnabled: enabled, billingDaysBefore: days }, "Cobrança atualizada.")}>Salvar</button>}
+    </div>}
+    <div className="pn-charge-sum">
+      <span><b>{open.length}</b> em aberto · {money(open.reduce((s, c) => s + c.amountCents, 0))}</span>
+      <span><b>{open.filter((c) => st(c) === "vencido").length}</b> vencidas</span>
+      <span><b>{paidMonth.length}</b> pagas no mês · {money(paidMonth.reduce((s, c) => s + c.amountCents, 0))}</span>
+    </div>
+    <ul className="pn-next">
+      {list.filter((c) => c.status !== "cancelado").slice(0, 20).map((c) => {
+        const s = st(c);
+        return <li key={c.id}>
+          <span className="avatar sm">{initials(name(c.clientId))}</span>
+          <div><b>{name(c.clientId)}</b><small>{c.description} · {money(c.amountCents)}{c.paidAt ? ` · pago em ${shortDate(c.paidAt)}` : ""}</small></div>
+          <span className={"tag " + (s === "pago" ? "confirmado" : s === "vencido" ? "cancelado" : "agendado")}>{s === "pago" ? "Pago" : s === "vencido" ? "Vencido" : "Aguardando"}</span>
+          {s !== "pago" && c.pixCode && <button type="button" className="mini" onClick={() => copy(c)}><Icon name="copy" /> {copied === c.id ? "Copiado" : "Pix copia e cola"}</button>}
+          {s !== "pago" && c.provider === "simulado" && <button type="button" className="mini on" disabled={busy} onClick={() => act({ action: "simular_pagamento", chargeId: c.id }, `Pagamento de ${name(c.clientId)} confirmado. Plano renovado.`)}>Simular pagamento recebido</button>}
+          {s !== "pago" && <button type="button" className="pn-icon-btn sm" aria-label="Cancelar cobrança" disabled={busy} onClick={() => act({ action: "cancelar_cobranca", chargeId: c.id }, "Cobrança cancelada.")}><Icon name="x" /></button>}
+        </li>;
+      })}
+      {!list.length && <li className="pn-muted">As cobranças aparecem aqui quando um plano estiver perto de vencer.</li>}
+    </ul>
+    {subsNoCharge.length > 0 && <details className="pn-old"><summary>Gerar cobrança agora para um assinante</summary>
+      <ul className="pn-services">{subsNoCharge.map((x) => <li key={x.id}><div><b>{name(x.clientId)}</b><small>{x.planName} · vence {shortDate(x.renewsAt)}</small></div>
+        <button type="button" className="mini" disabled={busy} onClick={() => act({ action: "gerar_cobranca", subscriptionId: x.id }, "Cobrança gerada.")}>Gerar Pix</button></li>)}</ul>
+    </details>}
+    <p className="pn-muted small">No modo de teste o Pix é de mentira. Com o gateway conectado (Asaas ou Mercado Pago), o Pix é real e a baixa acontece sozinha quando o cliente paga.</p>
+  </section>;
+}
+
+function Alerts({ data, now, setView }: { data: Dashboard; now: number; setView: (v: View) => void }) {
+  const low = current(data.products ?? []).filter((p) => p.stock <= p.minStock);
+  const late = (data.charges ?? []).filter((c) => chargeStatus(c, now) === "vencido");
+  const entries = (data.waitlist ?? []).filter((w) => w.status === "ativo" && w.day >= dayKey(now));
+  const matches = waitlistMatches(entries.map((w) => ({ ...w, from: w.fromTime, to: w.toTime })), data.services, data.professionals, data.blocks ?? [], data.appointments, now);
+  const items: { icon: IconName; text: string; view: View; tone: string }[] = [];
+  if (matches.length) items.push({ icon: "list", text: `${matches.length} cliente${matches.length > 1 ? "s" : ""} da lista de espera ${matches.length > 1 ? "têm" : "tem"} vaga agora`, view: "agenda", tone: "good" });
+  if (late.length) items.push({ icon: "card", text: `${late.length} cobrança${late.length > 1 ? "s" : ""} de plano vencida${late.length > 1 ? "s" : ""}`, view: "planos", tone: "bad" });
+  if (low.length) items.push({ icon: "box", text: `Estoque baixo: ${low.map((p) => p.name).join(", ")}`, view: "produtos", tone: "warn" });
+  if (!items.length || data.viewer.role === "barbeiro") return null;
+  return <div className="pn-alerts">{items.map((i) => <button key={i.text} type="button" className={"pn-alert-chip " + i.tone} onClick={() => setView(i.view)}><Icon name={i.icon} /> {i.text} <Icon name="right" /></button>)}</div>;
 }

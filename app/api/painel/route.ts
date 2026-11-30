@@ -5,12 +5,15 @@ import { and, eq, gt, inArray } from "drizzle-orm";
 import { z } from "zod";
 import { getDb } from "../../../db";
 import {
-  appointments, clients, crmRules, crmSettings, members, plans, professionals, services, subscriptions,
+  appointments, blocks, charges, clients, crmRules, crmSettings, members, plans, products, professionals, services, stockMoves, subscriptions, waitlist,
 } from "../../../db/schema";
+import { createCharge, type ProviderName } from "../../../lib/payments";
+import { parseHours, slotProblem, type Block } from "../../../lib/crm/schedule";
+import { sql } from "drizzle-orm";
 import { addMonth, can, coverage, scope, subStatus, type Role, type Viewer } from "../../../lib/crm/access";
 import { TRIGGERS, type RuleTrigger } from "../../../lib/crm/engine";
 import {
-  applyReply, createShop, hasConflict, loadDashboard, resetWithDemo, resolveAccess, runAutomations, seedDemo, sendCampaign, sendManual, uuid,
+  applyReply, createShop, getSettings, loadDashboard, resetWithDemo, resolveAccess, runAutomations, seedDemo, sendCampaign, sendManual, uuid,
 } from "../../../lib/crm/store";
 
 const text = (max: number) => z.string().trim().min(1).max(max);
@@ -37,7 +40,26 @@ const plan = {
   serviceIds: z.array(id).min(1).max(30), quantity: z.number().int().min(1).max(100).nullable(), discountPct: z.number().int().min(0).max(100),
 };
 
+const hhmm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
+const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+const product = { name: text(80), priceCents: money, costCents: money, minStock: z.number().int().min(0).max(100000) };
+const payMethod = z.enum(["pix", "dinheiro", "credito", "debito"]);
+
 const actions = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("salvar_expediente"), professionalId: id, hours: z.record(z.enum(["0", "1", "2", "3", "4", "5", "6"]), z.tuple([hhmm, hhmm]).nullable()) }),
+  z.object({ action: z.literal("novo_bloqueio"), professionalId: id, startsAt: z.string().datetime(), endsAt: z.string().datetime(), reason: z.string().trim().max(120).default(""), kind: z.enum(["bloqueio", "folga"]) }),
+  z.object({ action: z.literal("remover_bloqueio"), blockId: id }),
+  z.object({ action: z.literal("nova_espera"), clientId: id, serviceId: id, professionalId: id.nullable(), day, from: hhmm, to: hhmm }),
+  z.object({ action: z.literal("marcar_espera"), entryId: id, professionalId: id, startsAt: z.string().datetime() }),
+  z.object({ action: z.literal("remover_espera"), entryId: id }),
+  z.object({ action: z.literal("novo_produto"), ...product, stock: z.number().int().min(0).max(100000) }),
+  z.object({ action: z.literal("editar_produto"), productId: id, ...product }),
+  z.object({ action: z.literal("remover_produto"), productId: id }),
+  z.object({ action: z.literal("entrada_estoque"), productId: id, qty: z.number().int().min(1).max(10000), costCents: money.optional() }),
+  z.object({ action: z.literal("venda_produto"), productId: id, qty: z.number().int().min(1).max(100), clientId: id.nullable().optional(), appointmentId: id.nullable().optional(), paymentMethod: payMethod }),
+  z.object({ action: z.literal("salvar_cobranca"), billingEnabled: z.boolean(), billingDaysBefore: z.number().int().min(0).max(15) }),
+  z.object({ action: z.enum(["simular_pagamento", "cancelar_cobranca"]), chargeId: id }),
+  z.object({ action: z.literal("gerar_cobranca"), subscriptionId: id }),
   z.object({ action: z.literal("criar_barbearia"), name: text(80) }),
   z.object({ action: z.literal("dados_exemplo") }),
   z.object({ action: z.literal("reiniciar_exemplo") }),
@@ -160,12 +182,34 @@ export async function POST(req: Request) {
     const nowIso = new Date().toISOString();
     const mine = <T extends { shopId: unknown; id: unknown }>(table: T, rowId: string) =>
       and(eq(table.shopId as never, shop.id), eq(table.id as never, rowId));
+    /** Expediente, folga, bloqueio e conflito. A equipe pode encaixar fora do expediente; o cliente não. */
+    const checkSlot = async (pro: typeof professionals.$inferSelect, start: number, durationMin: number) => {
+      const [blockRows, busy] = await Promise.all([
+        db.select().from(blocks).where(and(eq(blocks.shopId, shop.id), eq(blocks.professionalId, pro.id))),
+        db.select({ id: appointments.id, professionalId: appointments.professionalId, startsAt: appointments.startsAt, status: appointments.status, durationMin: services.durationMin })
+          .from(appointments).innerJoin(services, eq(services.id, appointments.serviceId))
+          .where(and(eq(appointments.shopId, shop.id), eq(appointments.professionalId, pro.id), inArray(appointments.status, ["agendado", "confirmado"]))),
+      ]);
+      const problem = slotProblem(pro.id, start, durationMin, parseHours(pro.workHours), blockRows as Block[], busy);
+      if (problem && (viewer.role === "cliente" || !problem.startsWith("Fora do expediente"))) throw new UserError(`${pro.name}: ${problem}`);
+    };
     const loadAppt = async (apptId: string) => {
       const [a] = await db.select().from(appointments).where(mine(appointments, apptId)).limit(1);
       if (!a) throw new UserError("Atendimento não encontrado.");
       if (viewer.role === "barbeiro" && a.professionalId !== viewer.professionalId) throw new UserError("Esse atendimento é de outro barbeiro.");
       if (viewer.role === "cliente" && a.clientId !== viewer.clientId) throw new UserError("Esse horário não é seu.");
       return a;
+    };
+
+    /** Cobrança paga: baixa e, se for de plano, a assinatura vai para o próximo ciclo. */
+    const markPaid = async (c: typeof charges.$inferSelect) => {
+      await db.update(charges).set({ status: "pago", paidAt: nowIso }).where(mine(charges, c.id));
+      if (c.subscriptionId) {
+        const [x] = await db.select().from(subscriptions).where(mine(subscriptions, c.subscriptionId)).limit(1);
+        if (x && x.renewsAt.slice(0, 10) === c.dueAt.slice(0, 10)) {
+          await db.update(subscriptions).set({ renewsAt: addMonth(x.renewsAt), lastPaidAt: nowIso }).where(mine(subscriptions, x.id));
+        }
+      }
     };
 
     switch (input.action) {
@@ -223,9 +267,7 @@ export async function POST(req: Request) {
         if (service.removedAt) throw new UserError(`${service.name} não é mais oferecido.`);
         const startsAt = new Date(input.startsAt);
         if (viewer.role === "cliente" && startsAt.getTime() < Date.now() + 15 * 60_000) throw new UserError("Escolha um horário a partir de agora.");
-        if (await hasConflict(db, shop.id, professional.id, startsAt, service.durationMin)) {
-          throw new UserError(`${professional.name} já tem um atendimento nesse horário.`);
-        }
+        await checkSlot(professional, startsAt.getTime(), service.durationMin);
         await db.insert(appointments).values({
           id: uuid(), shopId: shop.id, clientId: client.id, serviceId: service.id, professionalId: professional.id,
           startsAt: startsAt.toISOString(), status: "agendado", priceCents: viewer.role === "cliente" ? null : input.priceCents ?? null,
@@ -348,11 +390,121 @@ export async function POST(req: Request) {
         const [x] = await db.select().from(subscriptions).where(mine(subscriptions, input.subscriptionId)).limit(1);
         if (!x || x.status === "cancelado") throw new UserError("Assinatura não encontrada.");
         // Paga o ciclo: a próxima cobrança vai um mês para frente.
-        await db.update(subscriptions).set({ renewsAt: addMonth(x.renewsAt), lastPaidAt: nowIso }).where(mine(subscriptions, x.id));
+        await db.batch([
+          db.update(subscriptions).set({ renewsAt: addMonth(x.renewsAt), lastPaidAt: nowIso }).where(mine(subscriptions, x.id)),
+          // A cobrança aberta desse ciclo também fica paga.
+          db.update(charges).set({ status: "pago", paidAt: nowIso }).where(and(eq(charges.shopId, shop.id), eq(charges.subscriptionId, x.id), eq(charges.status, "pendente"), eq(charges.dueAt, x.renewsAt))),
+        ]);
         break;
       }
       case "cancelar_assinatura":
         await db.update(subscriptions).set({ status: "cancelado" }).where(mine(subscriptions, input.subscriptionId));
+        break;
+      case "salvar_expediente":
+        await db.update(professionals).set({ workHours: JSON.stringify(input.hours) }).where(mine(professionals, input.professionalId));
+        break;
+      case "novo_bloqueio":
+        if (viewer.role === "barbeiro" && input.professionalId !== viewer.professionalId) throw new UserError("Você só pode bloquear a sua agenda.");
+        if (Date.parse(input.endsAt) <= Date.parse(input.startsAt)) throw new UserError("O fim precisa ser depois do começo.");
+        await db.insert(blocks).values({ id: uuid(), shopId: shop.id, professionalId: input.professionalId, startsAt: input.startsAt, endsAt: input.endsAt, reason: input.reason, kind: input.kind, createdAt: nowIso });
+        break;
+      case "remover_bloqueio": {
+        const [b] = await db.select().from(blocks).where(mine(blocks, input.blockId)).limit(1);
+        if (!b) throw new UserError("Bloqueio não encontrado.");
+        if (viewer.role === "barbeiro" && b.professionalId !== viewer.professionalId) throw new UserError("Esse bloqueio é de outro barbeiro.");
+        await db.delete(blocks).where(mine(blocks, b.id));
+        break;
+      }
+      case "nova_espera":
+        await db.insert(waitlist).values({ id: uuid(), shopId: shop.id, clientId: input.clientId, serviceId: input.serviceId, professionalId: input.professionalId,
+          day: input.day, fromTime: input.from, toTime: input.to, status: "ativo", createdAt: nowIso });
+        break;
+      case "marcar_espera": {
+        const [w] = await db.select().from(waitlist).where(mine(waitlist, input.entryId)).limit(1);
+        if (!w || w.status !== "ativo") throw new UserError("Pedido da lista de espera não encontrado.");
+        const [[service], [pro]] = await Promise.all([
+          db.select().from(services).where(mine(services, w.serviceId)).limit(1),
+          db.select().from(professionals).where(mine(professionals, input.professionalId)).limit(1),
+        ]);
+        if (!service || !pro) throw new UserError("Serviço ou barbeiro não encontrado.");
+        await checkSlot(pro, Date.parse(input.startsAt), service.durationMin);
+        await db.batch([
+          db.insert(appointments).values({ id: uuid(), shopId: shop.id, clientId: w.clientId, serviceId: service.id, professionalId: pro.id, startsAt: input.startsAt, status: "agendado", createdAt: nowIso }),
+          db.update(waitlist).set({ status: "atendido" }).where(mine(waitlist, w.id)),
+        ]);
+        break;
+      }
+      case "remover_espera":
+        await db.update(waitlist).set({ status: "cancelado" }).where(mine(waitlist, input.entryId));
+        break;
+      case "novo_produto": {
+        const pid = uuid();
+        await db.batch([
+          db.insert(products).values({ id: pid, shopId: shop.id, name: input.name, priceCents: input.priceCents, costCents: input.costCents, stock: input.stock, minStock: input.minStock, createdAt: nowIso }),
+          db.insert(stockMoves).values({ id: uuid(), shopId: shop.id, productId: pid, kind: "entrada", qty: input.stock, costCents: input.costCents, at: nowIso }),
+        ]);
+        break;
+      }
+      case "editar_produto":
+        await db.update(products).set({ name: input.name, priceCents: input.priceCents, costCents: input.costCents, minStock: input.minStock }).where(mine(products, input.productId));
+        break;
+      case "remover_produto":
+        await db.update(products).set({ removedAt: nowIso }).where(mine(products, input.productId));
+        break;
+      case "entrada_estoque": {
+        const [p] = await db.select().from(products).where(mine(products, input.productId)).limit(1);
+        if (!p) throw new UserError("Produto não encontrado.");
+        const cost = input.costCents ?? p.costCents;
+        await db.batch([
+          db.update(products).set({ stock: sql`${products.stock} + ${input.qty}`, costCents: cost }).where(mine(products, p.id)),
+          db.insert(stockMoves).values({ id: uuid(), shopId: shop.id, productId: p.id, kind: "entrada", qty: input.qty, costCents: cost, at: nowIso }),
+        ]);
+        break;
+      }
+      case "venda_produto": {
+        const [p] = await db.select().from(products).where(mine(products, input.productId)).limit(1);
+        if (!p || p.removedAt) throw new UserError("Produto não encontrado.");
+        if (p.stock < input.qty) throw new UserError(`Só tem ${p.stock} ${p.name} no estoque.`);
+        let professionalId: string | null = viewer.role === "barbeiro" ? viewer.professionalId ?? null : null;
+        let clientId = input.clientId ?? null;
+        if (input.appointmentId) {
+          const a = await loadAppt(input.appointmentId);
+          professionalId = a.professionalId; clientId = a.clientId;
+        }
+        await db.batch([
+          db.update(products).set({ stock: sql`${products.stock} - ${input.qty}` }).where(mine(products, p.id)),
+          db.insert(stockMoves).values({ id: uuid(), shopId: shop.id, productId: p.id, kind: "venda", qty: input.qty, unitCents: p.priceCents, costCents: p.costCents,
+            clientId, appointmentId: input.appointmentId ?? null, professionalId, paymentMethod: input.paymentMethod, at: nowIso }),
+        ]);
+        break;
+      }
+      case "salvar_cobranca":
+        await db.update(crmSettings).set({ billingEnabled: input.billingEnabled, billingDaysBefore: input.billingDaysBefore }).where(eq(crmSettings.shopId, shop.id));
+        break;
+      case "gerar_cobranca": {
+        const [x] = await db.select().from(subscriptions).where(mine(subscriptions, input.subscriptionId)).limit(1);
+        if (!x || x.status === "cancelado") throw new UserError("Assinatura não encontrada.");
+        const [[p], [client], settings] = await Promise.all([
+          db.select().from(plans).where(mine(plans, x.planId)).limit(1),
+          db.select().from(clients).where(mine(clients, x.clientId)).limit(1),
+          getSettings(db, shop.id),
+        ]);
+        const chargeId = uuid();
+        const description = `${p.name} · vence ${x.renewsAt.slice(0, 10).split("-").reverse().join("/")}`;
+        const created = await createCharge(settings.billingProvider as ProviderName, { id: chargeId, amountCents: p.priceCents, description, dueAt: x.renewsAt, customer: { name: client.name, phone: client.phone, email: client.email } });
+        await db.insert(charges).values({ id: chargeId, shopId: shop.id, clientId: client.id, subscriptionId: x.id, amountCents: p.priceCents, description, status: "pendente",
+          dueAt: x.renewsAt, provider: settings.billingProvider, providerId: created.providerId, pixCode: created.pixCode, payUrl: created.payUrl, createdAt: nowIso });
+        break;
+      }
+      case "simular_pagamento": {
+        const [c] = await db.select().from(charges).where(mine(charges, input.chargeId)).limit(1);
+        if (!c || c.status !== "pendente") throw new UserError("Cobrança não está pendente.");
+        if (c.provider !== "simulado") throw new UserError("Essa cobrança é de verdade: ela é baixada quando o gateway confirmar o pagamento.");
+        await markPaid(c);
+        break;
+      }
+      case "cancelar_cobranca":
+        await db.update(charges).set({ status: "cancelado" }).where(mine(charges, input.chargeId));
         break;
     }
     return Response.json(await state(user, email, raw._como, raw._comoId));

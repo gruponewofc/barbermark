@@ -9,8 +9,10 @@ export const ROLE_LABEL: Record<Role, string> = { dono: "Dono", recepcao: "Recep
 const RECEPCAO = [
   "rodar_crm", "novo_cliente", "autorizacao_cliente", "novo_agendamento", "status_agendamento", "valor_agendamento",
   "nova_campanha", "responder", "enviar_mensagem", "assinar_plano", "registrar_pagamento", "cancelar_assinatura",
+  "novo_bloqueio", "remover_bloqueio", "nova_espera", "marcar_espera", "remover_espera",
+  "venda_produto", "entrada_estoque", "gerar_cobranca", "simular_pagamento", "cancelar_cobranca",
 ];
-const BARBEIRO = ["rodar_crm", "novo_agendamento", "status_agendamento", "valor_agendamento"];
+const BARBEIRO = ["rodar_crm", "novo_agendamento", "status_agendamento", "valor_agendamento", "novo_bloqueio", "remover_bloqueio", "venda_produto"];
 const CLIENTE = ["novo_agendamento", "cancelar_meu_horario", "assinar_plano", "mensagem_cliente"];
 
 /** O dono pode tudo. As outras áreas só o que a lista delas permite. */
@@ -77,6 +79,7 @@ type Row = { id: string } & Record<string, unknown>;
 export type Scopable = {
   shop: unknown; settings?: unknown; clients: Row[]; services: Row[]; professionals: Row[]; appointments: Row[];
   messages: Row[]; campaigns: Row[]; plans: Row[]; subscriptions: Row[]; rules: Row[]; members: Row[];
+  blocks?: Row[]; waitlist?: Row[]; products?: Row[]; stockMoves?: Row[]; charges?: Row[];
 };
 
 /**
@@ -86,6 +89,7 @@ export type Scopable = {
 export function scope<T extends Scopable>(data: T, viewer: Viewer): T & { viewer: Viewer } {
   if (viewer.role === "dono") return { ...data, viewer };
   if (viewer.role === "recepcao") return { ...data, rules: [], members: [], viewer };
+  const none = { waitlist: [], products: [], stockMoves: [], charges: [] };
   const active = <R extends Row>(rows: R[]) => rows.filter((r) => !r.removedAt);
   if (viewer.role === "barbeiro") {
     const mine = data.appointments.filter((a) => a.professionalId === viewer.professionalId);
@@ -94,9 +98,10 @@ export function scope<T extends Scopable>(data: T, viewer: Viewer): T & { viewer
       ...data, settings: undefined, viewer,
       appointments: mine,
       clients: data.clients.filter((c) => ids.has(c.id)),
-      professionals: data.professionals.filter((p) => p.id === viewer.professionalId || !p.removedAt).map((p) => ({ id: p.id, name: p.name, removedAt: p.removedAt ?? null, commissionPct: p.id === viewer.professionalId ? p.commissionPct : undefined })),
+      professionals: data.professionals.filter((p) => p.id === viewer.professionalId || !p.removedAt).map((p) => ({ id: p.id, name: p.name, removedAt: p.removedAt ?? null, workHours: p.workHours ?? null, commissionPct: p.id === viewer.professionalId ? p.commissionPct : undefined })),
       subscriptions: data.subscriptions.filter((s) => ids.has(String(s.clientId))),
-      messages: [], campaigns: [], rules: [], members: [],
+      messages: [], campaigns: [], rules: [], members: [], ...none,
+      blocks: (data.blocks ?? []).filter((b) => b.professionalId === viewer.professionalId),
     };
   }
   // Cliente: só os próprios dados. Os horários dos outros chegam sem nome, só para mostrar o que está ocupado.
@@ -105,7 +110,7 @@ export function scope<T extends Scopable>(data: T, viewer: Viewer): T & { viewer
     ...data, settings: undefined, viewer,
     clients: data.clients.filter((c) => c.id === me),
     services: active(data.services),
-    professionals: active(data.professionals).map((p) => ({ id: p.id, name: p.name })),
+    professionals: active(data.professionals).map((p) => ({ id: p.id, name: p.name, workHours: p.workHours ?? null })),
     plans: active(data.plans),
     subscriptions: data.subscriptions.filter((s) => s.clientId === me),
     appointments: data.appointments.map((a) => a.clientId === me ? a : {
@@ -113,7 +118,11 @@ export function scope<T extends Scopable>(data: T, viewer: Viewer): T & { viewer
       serviceId: "", serviceName: "", professionalName: "", durationMin: a.durationMin, priceCents: 0, busy: true,
     }),
     messages: data.messages.filter((m) => m.clientId === me && m.kind !== "automacao_interna"),
-    campaigns: [], rules: [], members: [],
+    campaigns: [], rules: [], members: [], ...none,
+    // Bloqueios chegam sem o motivo: o cliente só precisa saber que o horário está fechado.
+    blocks: (data.blocks ?? []).map((b) => ({ id: b.id, professionalId: b.professionalId, startsAt: b.startsAt, endsAt: b.endsAt, reason: "", kind: b.kind })),
+    waitlist: (data.waitlist ?? []).filter((w) => w.clientId === me),
+    charges: (data.charges ?? []).filter((c) => c.clientId === me),
   };
 }
 

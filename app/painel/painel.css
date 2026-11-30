@@ -483,3 +483,55 @@
 .cl-tabs button.on{color:var(--green);background:#14210b}
 @media (max-width:860px){.pn-kpis.three{grid-template-columns:1fr 1fr}.pn-app.with-viewas .pn-main.fixed{height:calc(100dvh - 49px)}.pn-viewas select{min-width:120px}}
 @media (max-width:520px){.pn-bars li{grid-template-columns:64px 1fr auto}.cl-quick{grid-template-columns:1fr 1fr 1fr}.pn-viewas{font-size:12px}.pn-viewas .pn-chip{padding:5px 9px;font-size:12px}}
+
+/* ---- Agenda: fora do expediente, folgas e bloqueios -------------------------------------- */
+.pn-off{position:absolute;left:0;right:0;background:repeating-linear-gradient(135deg,#ffffff06 0 8px,transparent 8px 16px),#0008;pointer-events:none;z-index:0}
+.pn-off.full{display:grid;place-items:center}
+.pn-off span{color:var(--sub);font-size:12px;font-weight:700;background:#000c;border:1px solid var(--line);border-radius:999px;padding:4px 10px}
+.pn-block{position:absolute;left:5px;right:5px;z-index:1;display:flex;align-items:center;gap:6px;padding:4px 9px;border-radius:10px;border:1px dashed #5a6352;background:repeating-linear-gradient(135deg,#1b1f19 0 6px,#141713 6px 12px);color:#c9d2c2;font-size:12px;font-weight:700;text-align:left;overflow:hidden;cursor:pointer}
+.pn-block:hover{border-color:var(--green)}
+.pn-appt{z-index:2}
+.pn .cta.sm{min-height:34px;padding:7px 14px;font-size:13px;border-radius:999px}
+.pn-wait{margin-top:16px}
+.pn-wait li .cta.sm{white-space:nowrap}
+.pn-warn{display:flex;align-items:center;gap:8px;margin:0;padding:9px 12px;border-radius:12px;background:#2a2a14;border:1px solid #6b6420;color:#fff1a8;font-size:13px}
+.pn-warn.bad{background:#2e1714;border-color:#5a2a24;color:#ffd6cf}
+
+/* ---- Expediente e folgas --------------------------------------------------------------------- */
+.pn-week{display:grid;gap:6px}
+.pn-weekday{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:9px 12px;border-radius:12px;border:1px solid var(--line);background:#0a0e09}
+.pn-weekday.off{opacity:.65}
+.pn-weekday .pn-check{min-width:110px}
+.pn-times{display:flex;align-items:center;gap:6px;color:var(--sub);font-size:13px}
+.pn-times input{width:128px;padding:7px 9px}
+.pn-offs{margin-top:22px;padding-top:16px;border-top:1px solid var(--line)}
+.pn-offs h3{font-size:16px;margin:0 0 8px}
+
+/* ---- Produtos ------------------------------------------------------------------------------- */
+.pn-products{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:16px;margin-bottom:16px}
+.pn-product{display:grid;gap:8px;align-content:start}
+.pn-product>strong{font-size:26px;letter-spacing:-.03em;color:var(--green);font-variant-numeric:tabular-nums}
+.pn-product.low{border-color:#5a2a2499}
+.pn-product .tag{justify-self:start;display:inline-flex;align-items:center;gap:5px}
+.pn-stock{display:grid;gap:4px}
+.pn-stock span{color:var(--sub);font-size:12.5px}
+.pn-product.low .pn-meter i{background:linear-gradient(90deg,#b44,#ff8f80);box-shadow:none}
+.pn-kpi-icon.in{background:#0f1c26;color:#9fd8ff}
+.pn-sold{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:12px;border-radius:14px;border:1px solid var(--line);background:#0a0e09}
+.pn-sold small{width:100%;color:var(--sub);font-size:12px;font-weight:650}
+
+/* ---- Cobranças ------------------------------------------------------------------------------- */
+.pn-charges{margin-top:16px}
+.pn-billing{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:12px;border-radius:14px;border:1px solid #2b3823;background:#0a0e09;margin-bottom:12px;font-size:14px}
+.pn-billing input[type=number]{width:70px;padding:7px 9px}
+.pn-charge-sum{display:flex;flex-wrap:wrap;gap:8px 20px;margin-bottom:6px;color:var(--sub);font-size:13.5px}
+.pn-charge-sum b{color:var(--ink);font-variant-numeric:tabular-nums}
+
+/* ---- Alertas do dia ----------------------------------------------------------------------------- */
+.pn-alerts{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:16px}
+.pn-alert-chip{display:inline-flex;align-items:center;gap:8px;padding:10px 14px;border-radius:14px;border:1px solid;font-size:13.5px;font-weight:700;text-align:left;transition:transform .35s var(--spring)}
+.pn-alert-chip:hover{transform:translateY(-2px)}
+.pn-alert-chip.good{background:#14210b;border-color:#3f7a17;color:var(--green)}
+.pn-alert-chip.bad{background:#2e1714;border-color:#5a2a24;color:#ffd6cf}
+.pn-alert-chip.warn{background:#2a2a14;border-color:#6b6420;color:#fff1a8}
+@media (max-width:520px){.pn-times input{width:96px}.pn-billing{font-size:13px}}

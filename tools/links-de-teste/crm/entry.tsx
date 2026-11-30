@@ -8,6 +8,9 @@ import { createRoot } from "react-dom/client";
 import Painel from "/home/user/barbermark/app/painel/page";
 import { addMonth, can, coverage, scope, subStatus, type Role, type Viewer } from "/home/user/barbermark/lib/crm/access";
 import { buildDemo } from "/home/user/barbermark/lib/crm/demo";
+import { planCharges } from "/home/user/barbermark/lib/crm/billing";
+import { createCharge } from "/home/user/barbermark/lib/payments";
+import { longDayLabel, parseHours, slotProblem, waitlistMatches, waitlistMessage, type Block } from "/home/user/barbermark/lib/crm/schedule";
 import {
   DEFAULT_TEMPLATES, planAutomations, planCampaign, planRules, returnInfo, TRIGGERS,
   type Appointment, type Client, type PlannedMessage, type Rule, type Segment, type Settings, type Shop,
@@ -32,7 +35,7 @@ const uuid = () => {
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
 };
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
-const COLLECTIONS = ["clients", "services", "professionals", "appointments", "messages", "campaigns", "plans", "subscriptions", "rules", "members"] as const;
+const COLLECTIONS = ["clients", "services", "professionals", "appointments", "messages", "campaigns", "plans", "subscriptions", "rules", "members", "blocks", "waitlist", "products", "stockMoves", "charges"] as const;
 
 type Row = Record<string, unknown> & { id: string };
 async function all(db: Db, name: string): Promise<Row[]> {
@@ -48,6 +51,7 @@ type Data = {
   plans: { id: string; name: string; priceCents: number; serviceIds: string[]; quantity: number | null; discountPct: number; removedAt?: string | null; description?: string }[];
   subscriptions: { id: string; clientId: string; planId: string; startedAt: string; renewsAt: string; lastPaidAt: string | null; status: string }[];
   rules: Rule[]; members: Row[];
+  blocks: Block[]; waitlist: Row[]; products: Row[]; stockMoves: Row[]; charges: Row[];
 };
 
 async function loadAll(db: Db): Promise<Data | null> {
@@ -56,13 +60,16 @@ async function loadAll(db: Db): Promise<Data | null> {
   const rows = await Promise.all(COLLECTIONS.map((n) => all(db, n)));
   const by = Object.fromEntries(COLLECTIONS.map((n, i) => [n, rows[i]])) as Record<typeof COLLECTIONS[number], Row[]>;
   return {
-    shop: shopSnap.data() as Shop, settings: settingsSnap.data() as Settings,
+    shop: shopSnap.data() as Shop, settings: { billingEnabled: true, billingDaysBefore: 3, billingProvider: "simulado", ...(settingsSnap.data() as Settings) },
     clients: by.clients as unknown as Data["clients"], services: by.services as unknown as Data["services"],
     professionals: (by.professionals as unknown as Data["professionals"]).map((p) => ({ commissionPct: 40, ...p })),
     rawAppointments: by.appointments, messages: by.messages, campaigns: by.campaigns,
     plans: by.plans.map((p) => ({ ...p, serviceIds: typeof p.serviceIds === "string" ? JSON.parse(p.serviceIds) : p.serviceIds })) as unknown as Data["plans"],
     subscriptions: by.subscriptions as unknown as Data["subscriptions"],
     rules: by.rules as unknown as Rule[], members: by.members,
+    blocks: by.blocks as unknown as Block[], waitlist: by.waitlist, products: by.products,
+    stockMoves: [...by.stockMoves].sort((a, b) => String(b.at).localeCompare(String(a.at))),
+    charges: [...by.charges].sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))),
   };
 }
 
@@ -105,6 +112,31 @@ async function runAutomations(db: Db, d: Data, now = new Date()) {
     ...planAutomations({ ...input, settings: d.settings }),
     ...planRules({ ...input, rules: d.rules, subscriptions: subsWithPlan(d).map((x) => ({ ...x, status: subStatus(x, now.getTime()) })) }),
   ];
+  // Lista de espera: avisa quando abre vaga (uma vez por vaga).
+  const active = d.waitlist.filter((w) => w.status === "ativo").map((w) => ({ ...(w as unknown as { id: string; clientId: string; serviceId: string; professionalId: string | null; day: string; status: string }), from: String(w.fromTime), to: String(w.toTime) }));
+  for (const m of waitlistMatches(active, d.services, d.professionals, d.blocks, input.appointments, now.getTime())) {
+    const client = d.clients.find((c) => c.id === m.entry.clientId);
+    if (!client || !client.consent || client.optedOutAt) continue;
+    planned.push({ kind: "espera", clientId: client.id, dedupeKey: `espera:${m.entry.id}:${m.startsAt}`, body: waitlistMessage({
+      nome: client.name.split(" ")[0], barbearia: d.shop.name, dia: longDayLabel(m.entry.day), hora: m.time,
+      profissional: d.professionals.find((p) => p.id === m.professionalId)?.name ?? "barbeiro", servico: d.services.find((x) => x.id === m.entry.serviceId)?.name ?? "o serviço" }) });
+  }
+  // Cobrança automática dos planos (gateway simulado no link de teste).
+  const settings = d.settings as Settings & { billingEnabled?: boolean; billingDaysBefore?: number };
+  if (settings.billingEnabled !== false) {
+    for (const c of planCharges(d.subscriptions, d.plans, d.charges as never, now.getTime(), settings.billingDaysBefore ?? 3)) {
+      const client = d.clients.find((x) => x.id === c.clientId);
+      if (!client) continue;
+      const id = uuid();
+      const created = await createCharge("simulado", { id, amountCents: c.amountCents, description: c.description, dueAt: c.dueAt, customer: { name: client.name, phone: client.phone } });
+      const row = { clientId: client.id, subscriptionId: c.subscriptionId, amountCents: c.amountCents, description: c.description, status: "pendente", dueAt: c.dueAt, paidAt: null,
+        provider: "simulado", providerId: created.providerId, pixCode: created.pixCode, payUrl: created.payUrl, createdAt: now.toISOString() };
+      await db.collection("charges").doc(id).set(row);
+      d.charges.push({ id, ...row });
+      if (client.consent && !client.optedOutAt) planned.push({ kind: "cobranca", clientId: client.id, dedupeKey: `cobranca:${id}`,
+        body: `Oi, ${client.name.split(" ")[0]}! A mensalidade do ${c.description} é de ${(c.amountCents / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}. Pague pelo Pix copia e cola:\n${created.pixCode}` });
+    }
+  }
   return deliver(db, d, planned, now);
 }
 
@@ -125,6 +157,8 @@ function dashboard(d: Data, now = new Date()) {
     campaigns: [...d.campaigns].sort(byDesc("createdAt")).slice(0, 50),
     plans: [...d.plans].sort((a, b) => a.priceCents - b.priceCents),
     subscriptions: subsWithPlan(d), rules: d.rules, members: d.members,
+    blocks: d.blocks, waitlist: d.waitlist, products: [...d.products].sort((a, b) => String(a.name).localeCompare(String(b.name), "pt-BR")),
+    stockMoves: d.stockMoves.slice(0, 300), charges: d.charges.slice(0, 200),
   };
 }
 
@@ -158,6 +192,10 @@ async function seedDemo(db: Db, d: Data, now = new Date()) {
     ...demo.plans.map(({ id, ...r }) => ["plans", id, r] as W),
     ...demo.subscriptions.map(({ id, ...r }) => ["subscriptions", id, r] as W),
     ...demo.rules.map(({ id, ...r }) => ["rules", id, r] as W),
+    ...demo.products.map(({ id, ...r }) => ["products", id, r] as W),
+    ...demo.stockMoves.map(({ id, ...r }) => ["stockMoves", id, r] as W),
+    ...demo.blocks.map(({ id, ...r }) => ["blocks", id, r] as W),
+    ...demo.waitlist.map(({ id, ...r }) => ["waitlist", id, r] as W),
   ];
   // Grava em lotes para não sobrecarregar o banco da página.
   for (let i = 0; i < writes.length; i += 12) {
@@ -194,6 +232,15 @@ async function handle(db: Db, body: Record<string, unknown>, viewer: Viewer) {
     if (viewer.role === "barbeiro" && a.professionalId !== viewer.professionalId) throw new UserError("Esse atendimento é de outro barbeiro.");
     if (viewer.role === "cliente" && a.clientId !== viewer.clientId) throw new UserError("Esse horário não é seu.");
     return a;
+  };
+  const checkSlot = (pro: Data["professionals"][number] & { workHours?: unknown }, start: number, durationMin: number) => {
+    const problem = slotProblem(pro.id, start, durationMin, parseHours(pro.workHours), d.blocks, appts);
+    if (problem && (viewer.role === "cliente" || !problem.startsWith("Fora do expediente"))) throw new UserError(`${pro.name}: ${problem}`);
+  };
+  const markPaid = async (c: Row) => {
+    await db.collection("charges").doc(c.id).update({ status: "pago", paidAt: now.toISOString() });
+    const x = d.subscriptions.find((s) => s.id === c.subscriptionId);
+    if (x && x.renewsAt.slice(0, 10) === String(c.dueAt).slice(0, 10)) await db.collection("subscriptions").doc(x.id).update({ renewsAt: addMonth(x.renewsAt), lastPaidAt: now.toISOString() });
   };
   const message = async (clientId: string, kind: "manual" | "cliente") => {
     const id = `${kind}:${uuid()}`;
@@ -252,10 +299,7 @@ async function handle(db: Db, body: Record<string, unknown>, viewer: Viewer) {
       const start = Date.parse(String(body.startsAt));
       if (Number.isNaN(start)) throw new UserError("Confira a data e a hora.");
       if (viewer.role === "cliente" && start < now.getTime() + 15 * 60_000) throw new UserError("Escolha um horário a partir de agora.");
-      const end = start + service.durationMin * 60_000;
-      const conflict = appts.some((a) => a.professionalId === pro.id && (a.status === "agendado" || a.status === "confirmado")
-        && start < Date.parse(a.startsAt) + a.durationMin * 60_000 && Date.parse(a.startsAt) < end);
-      if (conflict) throw new UserError(`${pro.name} já tem um atendimento nesse horário.`);
+      checkSlot(pro, start, service.durationMin);
       return db.collection("appointments").doc(uuid()).set({
         clientId: body.clientId, serviceId: service.id, professionalId: pro.id, startsAt: new Date(start).toISOString(), status: "agendado",
         priceCents: viewer.role !== "cliente" && typeof body.priceCents === "number" ? body.priceCents : null,
@@ -363,8 +407,86 @@ async function handle(db: Db, body: Record<string, unknown>, viewer: Viewer) {
     case "registrar_pagamento": {
       const x = d.subscriptions.find((s) => s.id === body.subscriptionId);
       if (!x || x.status === "cancelado") throw new UserError("Assinatura não encontrada.");
+      for (const c of d.charges.filter((c) => c.subscriptionId === x.id && c.status === "pendente" && c.dueAt === x.renewsAt)) {
+        await db.collection("charges").doc(c.id).update({ status: "pago", paidAt: now.toISOString() });
+      }
       return db.collection("subscriptions").doc(x.id).update({ renewsAt: addMonth(x.renewsAt), lastPaidAt: now.toISOString() });
     }
+    case "salvar_expediente":
+      return db.collection("professionals").doc(String(body.professionalId)).update({ workHours: JSON.stringify(body.hours ?? {}) });
+    case "novo_bloqueio": {
+      if (viewer.role === "barbeiro" && body.professionalId !== viewer.professionalId) throw new UserError("Você só pode bloquear a sua agenda.");
+      if (Date.parse(String(body.endsAt)) <= Date.parse(String(body.startsAt))) throw new UserError("O fim precisa ser depois do começo.");
+      return db.collection("blocks").doc(uuid()).set({ professionalId: body.professionalId, startsAt: body.startsAt, endsAt: body.endsAt, reason: String(body.reason ?? "").slice(0, 120), kind: body.kind === "folga" ? "folga" : "bloqueio", createdAt: now.toISOString() });
+    }
+    case "remover_bloqueio": {
+      const b = d.blocks.find((x) => x.id === body.blockId);
+      if (!b) throw new UserError("Bloqueio não encontrado.");
+      if (viewer.role === "barbeiro" && b.professionalId !== viewer.professionalId) throw new UserError("Esse bloqueio é de outro barbeiro.");
+      return db.collection("blocks").doc(b.id).delete();
+    }
+    case "nova_espera":
+      return db.collection("waitlist").doc(uuid()).set({ clientId: body.clientId, serviceId: body.serviceId, professionalId: body.professionalId || null, day: body.day, fromTime: body.from, toTime: body.to, status: "ativo", createdAt: now.toISOString() });
+    case "marcar_espera": {
+      const w = d.waitlist.find((x) => x.id === body.entryId);
+      if (!w || w.status !== "ativo") throw new UserError("Pedido da lista de espera não encontrado.");
+      const service = d.services.find((x) => x.id === w.serviceId);
+      const pro = d.professionals.find((x) => x.id === body.professionalId);
+      if (!service || !pro) throw new UserError("Serviço ou barbeiro não encontrado.");
+      checkSlot(pro, Date.parse(String(body.startsAt)), service.durationMin);
+      await db.collection("appointments").doc(uuid()).set({ clientId: w.clientId, serviceId: service.id, professionalId: pro.id, startsAt: body.startsAt, status: "agendado", priceCents: null, createdAt: now.toISOString() });
+      return db.collection("waitlist").doc(w.id).update({ status: "atendido" });
+    }
+    case "remover_espera":
+      return db.collection("waitlist").doc(String(body.entryId)).update({ status: "cancelado" });
+    case "novo_produto": {
+      const pid = uuid();
+      const stock = Math.max(0, Number(body.stock ?? 0));
+      await db.collection("products").doc(pid).set({ name: text(body.name, 80, "nome"), priceCents: Number(body.priceCents), costCents: Number(body.costCents ?? 0), stock, minStock: Number(body.minStock ?? 0), createdAt: now.toISOString() });
+      return db.collection("stockMoves").doc(uuid()).set({ productId: pid, kind: "entrada", qty: stock, unitCents: 0, costCents: Number(body.costCents ?? 0), clientId: null, appointmentId: null, professionalId: null, paymentMethod: null, at: now.toISOString() });
+    }
+    case "editar_produto":
+      return db.collection("products").doc(String(body.productId)).update({ name: text(body.name, 80, "nome"), priceCents: Number(body.priceCents), costCents: Number(body.costCents ?? 0), minStock: Number(body.minStock ?? 0) });
+    case "remover_produto":
+      return db.collection("products").doc(String(body.productId)).update({ removedAt: now.toISOString() });
+    case "entrada_estoque": {
+      const p = d.products.find((x) => x.id === body.productId);
+      if (!p) throw new UserError("Produto não encontrado.");
+      const qty = Number(body.qty), cost = typeof body.costCents === "number" ? body.costCents : Number(p.costCents);
+      await db.collection("products").doc(p.id).update({ stock: Number(p.stock) + qty, costCents: cost });
+      return db.collection("stockMoves").doc(uuid()).set({ productId: p.id, kind: "entrada", qty, unitCents: 0, costCents: cost, clientId: null, appointmentId: null, professionalId: null, paymentMethod: null, at: now.toISOString() });
+    }
+    case "venda_produto": {
+      const p = d.products.find((x) => x.id === body.productId);
+      if (!p || p.removedAt) throw new UserError("Produto não encontrado.");
+      const qty = Number(body.qty);
+      if (Number(p.stock) < qty) throw new UserError(`Só tem ${p.stock} ${p.name} no estoque.`);
+      let professionalId: unknown = viewer.role === "barbeiro" ? viewer.professionalId : null;
+      let clientId: unknown = body.clientId ?? null;
+      if (body.appointmentId) { const a = myAppt(body.appointmentId); professionalId = a.professionalId; clientId = a.clientId; }
+      await db.collection("products").doc(p.id).update({ stock: Number(p.stock) - qty });
+      return db.collection("stockMoves").doc(uuid()).set({ productId: p.id, kind: "venda", qty, unitCents: Number(p.priceCents), costCents: Number(p.costCents), clientId, appointmentId: body.appointmentId ?? null, professionalId, paymentMethod: body.paymentMethod ?? "pix", at: now.toISOString() });
+    }
+    case "salvar_cobranca":
+      return db.doc("crm/settings").update({ billingEnabled: body.billingEnabled === true, billingDaysBefore: Number(body.billingDaysBefore ?? 3) });
+    case "gerar_cobranca": {
+      const x = subsWithPlan(d).find((s) => s.id === body.subscriptionId);
+      const plan = x && d.plans.find((p) => p.id === x.planId);
+      const client = x && d.clients.find((c) => c.id === x.clientId);
+      if (!x || !plan || !client) throw new UserError("Assinatura não encontrada.");
+      const id = uuid();
+      const description = `${plan.name} · vence ${x.renewsAt.slice(0, 10).split("-").reverse().join("/")}`;
+      const created = await createCharge("simulado", { id, amountCents: plan.priceCents, description, dueAt: x.renewsAt, customer: { name: client.name, phone: client.phone } });
+      return db.collection("charges").doc(id).set({ clientId: client.id, subscriptionId: x.id, amountCents: plan.priceCents, description, status: "pendente", dueAt: x.renewsAt, paidAt: null,
+        provider: "simulado", providerId: created.providerId, pixCode: created.pixCode, payUrl: null, createdAt: now.toISOString() });
+    }
+    case "simular_pagamento": {
+      const c = d.charges.find((x) => x.id === body.chargeId);
+      if (!c || c.status !== "pendente") throw new UserError("Cobrança não está pendente.");
+      return markPaid(c);
+    }
+    case "cancelar_cobranca":
+      return db.collection("charges").doc(String(body.chargeId)).update({ status: "cancelado" });
     case "cancelar_assinatura":
       return db.collection("subscriptions").doc(String(body.subscriptionId)).update({ status: "cancelado" });
     default: throw new UserError("Ação desconhecida.");

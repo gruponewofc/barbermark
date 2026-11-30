@@ -23,6 +23,11 @@ for (const [label, iso] of [["de manhã", "2026-03-15T12:00:00Z"], ["à noite", 
       const as = Date.parse(a.startsAt), bs = Date.parse(b.startsAt);
       assert.ok(!(as < bs + dur.get(b.serviceId)! * 60_000 && bs < as + dur.get(a.serviceId)! * 60_000), "conflito na agenda");
     }
+    for (const a of active) for (const bl of d.blocks) {
+      if (a.professionalId !== bl.professionalId) continue;
+      const as = Date.parse(a.startsAt);
+      assert.ok(!(as < Date.parse(bl.endsAt) && Date.parse(bl.startsAt) < as + dur.get(a.serviceId)! * 60_000), "horário marcado em cima de bloqueio");
+    }
     const svc = new Map(d.services.map((s) => [s.id, s.name]));
     const pro = new Map(d.professionals.map((p) => [p.id, p.name]));
     const appts = d.appointments.map((a) => ({ ...a, serviceName: svc.get(a.serviceId)!, professionalName: pro.get(a.professionalId)! }));

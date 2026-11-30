@@ -19,6 +19,10 @@ export type DemoData = {
   campaigns: { id: string; name: string; message: string; segment: string; sentAt: string; recipients: number; createdAt: string }[];
   plans: { id: string; name: string; description: string; priceCents: number; serviceIds: string; quantity: number | null; discountPct: number; createdAt: string }[];
   subscriptions: { id: string; clientId: string; planId: string; startedAt: string; renewsAt: string; lastPaidAt: string | null; status: string }[];
+  products: { id: string; name: string; priceCents: number; costCents: number; stock: number; minStock: number; createdAt: string }[];
+  stockMoves: { id: string; productId: string; kind: string; qty: number; unitCents: number; costCents: number; clientId: string | null; appointmentId: string | null; professionalId: string | null; paymentMethod: string | null; at: string }[];
+  blocks: { id: string; professionalId: string; startsAt: string; endsAt: string; reason: string; kind: string; createdAt: string }[];
+  waitlist: { id: string; clientId: string; serviceId: string; professionalId: string | null; day: string; fromTime: string; toTime: string; status: string; createdAt: string }[];
   rules: { id: string; name: string; trigger: RuleTrigger; offset: number; serviceId: string | null; professionalId: string | null; message: string; enabled: boolean; createdAt: string }[];
 };
 
@@ -229,9 +233,39 @@ export function buildDemo(now: Date, uuid: () => string, shopName: string): Demo
       message: "Oi, {nome}! O que achou do seu {servico} com o {profissional}? Responda com uma nota de 1 a 5." },
   ];
 
+  // Produtos e estoque: alguns atendimentos levaram produto junto.
+  const prod = (name: string, price: number, cost: number, stock: number, minStock: number) => ({ id: uuid(), name, priceCents: price, costCents: cost, stock, minStock, createdAt: created });
+  const products = [
+    prod("Pomada modeladora", 4500, 2200, 14, 5), prod("Óleo para barba", 3900, 1800, 3, 4), prod("Shampoo anticaspa", 3500, 1500, 9, 3),
+    prod("Balm pós-barba", 4200, 2000, 2, 3), prod("Gel fixador", 2500, 1200, 20, 5),
+  ];
+  const stockMoves: DemoData["stockMoves"] = products.map((p) => ({ id: uuid(), productId: p.id, kind: "entrada", qty: p.stock + 6, unitCents: 0, costCents: p.costCents, clientId: null, appointmentId: null, professionalId: null, paymentMethod: null, at: at(-35, "09:00") }));
+  appointments.filter((a) => a.status === "concluido" && a.paymentMethod !== "plano" && Date.parse(a.startsAt) > now.getTime() - 30 * DAY)
+    .filter((_, i) => i % 6 === 2)
+    .forEach((a, i) => {
+      const p = products[i % products.length];
+      stockMoves.push({ id: uuid(), productId: p.id, kind: "venda", qty: 1, unitCents: p.priceCents, costCents: p.costCents, clientId: a.clientId, appointmentId: a.id, professionalId: a.professionalId, paymentMethod: a.paymentMethod ?? "pix", at: a.startsAt });
+    });
+
+  // Almoço bloqueado hoje e amanhã, e férias do Rafael daqui a 10 dias.
+  const blocks: DemoData["blocks"] = [];
+  for (const offset of [0, 1]) for (const p of pros) {
+    const [bs, be] = [Date.parse(at(offset, "12:00")), Date.parse(at(offset, "13:00"))];
+    if (p === "caio" && bs < joaoEnd && joaoStart.getTime() < be) continue; // o horário do João fica livre
+    blocks.push({ id: uuid(), professionalId: pro[p].id, startsAt: at(offset, "12:00"), endsAt: at(offset, "13:00"), reason: "Almoço", kind: "bloqueio", createdAt: created });
+  }
+  blocks.push({ id: uuid(), professionalId: pro.rafael.id, startsAt: at(10, "00:00"), endsAt: new Date(Date.parse(at(14, "00:00")) + DAY - 60_000).toISOString(), reason: "Férias", kind: "folga", createdAt: created });
+
+  // Lista de espera para amanhã.
+  const waitlist: DemoData["waitlist"] = [
+    { id: uuid(), clientId: C("André").id, serviceId: svc.corte.id, professionalId: pro.caio.id, day: dayKey(1), fromTime: "09:00", toTime: "11:00", status: "ativo", createdAt: created },
+    { id: uuid(), clientId: C("Felipe").id, serviceId: svc.combo.id, professionalId: null, day: dayKey(1), fromTime: "17:00", toTime: "19:00", status: "ativo", createdAt: created },
+  ];
+
   return {
     services: Object.values(svc), professionals: Object.values(pro),
     clients, appointments, messages, campaigns,
     plans: [planCorte, planClube], subscriptions: subs, rules,
+    products, stockMoves, blocks, waitlist,
   };
 }

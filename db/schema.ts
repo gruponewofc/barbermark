@@ -62,6 +62,8 @@ export const professionals = sqliteTable("professionals", {
   commissionPct: integer("commission_pct").notNull().default(40),
   // E-mail de login do barbeiro na área do barbeiro (opcional).
   email: text("email"),
+  // Expediente por dia da semana (JSON {"1":["09:00","19:00"], "0":null, ...}). Vazio = padrão.
+  workHours: text("work_hours"),
 }, (t) => [index("professionals_shop_idx").on(t.shopId)]);
 
 export const appointments = sqliteTable("appointments", {
@@ -96,6 +98,11 @@ export const crmSettings = sqliteTable("crm_settings", {
   birthdayEnabled: integer("birthday_enabled", { mode: "boolean" }).notNull().default(true),
   birthdayDiscount: text("birthday_discount").notNull().default("10%"),
   birthdayTemplate: text("birthday_template").notNull(),
+  // Cobrança automática dos planos.
+  billingEnabled: integer("billing_enabled", { mode: "boolean" }).notNull().default(true),
+  billingDaysBefore: integer("billing_days_before").notNull().default(3),
+  // simulado | asaas | mercadopago
+  billingProvider: text("billing_provider").notNull().default("simulado"),
 });
 
 export const campaigns = sqliteTable("campaigns", {
@@ -193,3 +200,78 @@ export const members = sqliteTable("members", {
   role: text("role").notNull().default("recepcao"),
   createdAt: text("created_at").notNull(),
 }, (t) => [uniqueIndex("members_shop_email_idx").on(t.shopId, t.email)]);
+
+// Bloqueios na agenda (almoço, compromisso) e folgas/férias (kind = folga).
+export const blocks = sqliteTable("blocks", {
+  id: text("id").primaryKey(),
+  shopId: text("shop_id").notNull().references(() => barbershops.id),
+  professionalId: text("professional_id").notNull().references(() => professionals.id),
+  startsAt: text("starts_at").notNull(),
+  endsAt: text("ends_at").notNull(),
+  reason: text("reason").notNull().default(""),
+  kind: text("kind").notNull().default("bloqueio"),
+  createdAt: text("created_at").notNull(),
+}, (t) => [index("blocks_shop_idx").on(t.shopId, t.startsAt)]);
+
+// Lista de espera: o cliente quer um horário num dia e numa faixa.
+export const waitlist = sqliteTable("waitlist", {
+  id: text("id").primaryKey(),
+  shopId: text("shop_id").notNull().references(() => barbershops.id),
+  clientId: text("client_id").notNull().references(() => clients.id),
+  serviceId: text("service_id").notNull().references(() => services.id),
+  professionalId: text("professional_id"),
+  day: text("day").notNull(),
+  fromTime: text("from_time").notNull(),
+  toTime: text("to_time").notNull(),
+  // ativo | atendido | cancelado
+  status: text("status").notNull().default("ativo"),
+  createdAt: text("created_at").notNull(),
+}, (t) => [index("waitlist_shop_idx").on(t.shopId, t.day)]);
+
+export const products = sqliteTable("products", {
+  id: text("id").primaryKey(),
+  shopId: text("shop_id").notNull().references(() => barbershops.id),
+  name: text("name").notNull(),
+  priceCents: integer("price_cents").notNull(),
+  costCents: integer("cost_cents").notNull().default(0),
+  stock: integer("stock").notNull().default(0),
+  minStock: integer("min_stock").notNull().default(0),
+  removedAt: text("removed_at"),
+  createdAt: text("created_at").notNull(),
+}, (t) => [index("products_shop_idx").on(t.shopId)]);
+
+// Movimentos de estoque: entrada (compra), venda e ajuste.
+export const stockMoves = sqliteTable("stock_moves", {
+  id: text("id").primaryKey(),
+  shopId: text("shop_id").notNull().references(() => barbershops.id),
+  productId: text("product_id").notNull().references(() => products.id),
+  // entrada | venda | ajuste
+  kind: text("kind").notNull(),
+  qty: integer("qty").notNull(),
+  unitCents: integer("unit_cents").notNull().default(0),
+  costCents: integer("cost_cents").notNull().default(0),
+  clientId: text("client_id"),
+  appointmentId: text("appointment_id"),
+  professionalId: text("professional_id"),
+  paymentMethod: text("payment_method"),
+  at: text("at").notNull(),
+}, (t) => [index("stock_moves_shop_idx").on(t.shopId, t.at)]);
+
+// Cobranças geradas no gateway de pagamento.
+export const charges = sqliteTable("charges", {
+  id: text("id").primaryKey(),
+  shopId: text("shop_id").notNull().references(() => barbershops.id),
+  clientId: text("client_id").notNull().references(() => clients.id),
+  subscriptionId: text("subscription_id"),
+  amountCents: integer("amount_cents").notNull(),
+  description: text("description").notNull(),
+  // pendente | pago | cancelado (vencido é calculado)
+  status: text("status").notNull().default("pendente"),
+  dueAt: text("due_at").notNull(),
+  paidAt: text("paid_at"),
+  provider: text("provider").notNull().default("simulado"),
+  providerId: text("provider_id"),
+  pixCode: text("pix_code"),
+  payUrl: text("pay_url"),
+  createdAt: text("created_at").notNull(),
+}, (t) => [index("charges_shop_idx").on(t.shopId, t.dueAt)]);

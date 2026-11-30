@@ -1,14 +1,18 @@
 // Acesso ao banco (D1) para o painel e o CRM. Toda função recebe o shopId
 // e filtra por ele: uma barbearia nunca enxerga dados de outra.
-import { and, desc, eq, inArray, isNull } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNull } from "drizzle-orm";
 import type { getDb } from "../../db";
 import {
-  appointments, barbershops, campaigns, clients, crmMessages, crmRules, crmSettings, members, plans, professionals, services, subscriptions,
+  appointments, barbershops, blocks, campaigns, charges, clients, crmMessages, crmRules, crmSettings, members, plans, products, professionals,
+  services, stockMoves, subscriptions, waitlist,
 } from "../../db/schema";
+import { createCharge, type ProviderName } from "../payments";
+import { planCharges } from "./billing";
+import { longDayLabel, waitlistMatches, waitlistMessage, type Block } from "./schedule";
 import { subStatus, type Viewer } from "./access";
 import { buildDemo } from "./demo";
 import {
-  DEFAULT_TEMPLATES, planAutomations, planCampaign, planRules, returnInfo,
+  canContact, DEFAULT_TEMPLATES, planAutomations, planCampaign, planRules, returnInfo,
   type Appointment, type AppointmentStatus, type PlannedMessage, type Rule, type Segment, type Settings, type Shop,
 } from "./engine";
 
@@ -55,7 +59,8 @@ export async function createShop(db: Db, userId: string, name: string) {
   return getShopForUser(db, userId);
 }
 
-export async function getSettings(db: Db, shopId: string): Promise<Settings> {
+export type ShopSettings = Settings & { billingEnabled: boolean; billingDaysBefore: number; billingProvider: string };
+export async function getSettings(db: Db, shopId: string): Promise<ShopSettings> {
   const [row] = await db.select().from(crmSettings).where(eq(crmSettings.shopId, shopId)).limit(1);
   const { shopId: _ignored, ...settings } = row;
   return settings;
@@ -119,8 +124,56 @@ export async function runAutomations(db: Db, shop: Shop, now = new Date()) {
   const planned = [
     ...planAutomations({ ...input, settings }),
     ...planRules({ ...input, rules, subscriptions: subs.map((x) => ({ ...x, status: subStatus(x, now.getTime()) })) }),
+    ...(await waitlistNotices(db, shop, input, now)),
+    ...(settings.billingEnabled ? await billPlans(db, shop, settings, input, subs, now) : []),
   ];
   return deliver(db, shop.id, planned, now);
+}
+
+/** Avisa quem está na lista de espera quando abre uma vaga que serve (uma vez por vaga). */
+async function waitlistNotices(db: Db, shop: Shop, input: Awaited<ReturnType<typeof engineInput>>, now: Date): Promise<PlannedMessage[]> {
+  const [entries, serviceRows, proRows, blockRows] = await Promise.all([
+    db.select().from(waitlist).where(and(eq(waitlist.shopId, shop.id), eq(waitlist.status, "ativo"))),
+    db.select().from(services).where(eq(services.shopId, shop.id)),
+    db.select().from(professionals).where(eq(professionals.shopId, shop.id)),
+    db.select().from(blocks).where(eq(blocks.shopId, shop.id)),
+  ]);
+  if (!entries.length) return [];
+  const matches = waitlistMatches(entries.map((w) => ({ ...w, from: w.fromTime, to: w.toTime })), serviceRows, proRows, blockRows as Block[], input.appointments as never, now.getTime());
+  return matches.flatMap((m) => {
+    const client = input.clients.find((c) => c.id === m.entry.clientId);
+    if (!client || !canContact(client)) return [];
+    const dedupeKey = `espera:${m.entry.id}:${m.startsAt}`;
+    if (input.sentKeys.has(dedupeKey)) return [];
+    return [{
+      kind: "espera" as const, clientId: client.id, dedupeKey,
+      body: waitlistMessage({
+        nome: client.name.split(" ")[0], barbearia: shop.name, dia: longDayLabel(m.entry.day), hora: m.time,
+        profissional: proRows.find((p) => p.id === m.professionalId)?.name ?? "barbeiro", servico: serviceRows.find((x) => x.id === m.entry.serviceId)?.name ?? "o serviço",
+      }),
+    }];
+  });
+}
+
+/** Gera as cobranças dos planos perto do vencimento no gateway e manda o Pix pelo WhatsApp. */
+async function billPlans(db: Db, shop: Shop, settings: Settings & { billingDaysBefore: number; billingProvider: string }, input: Awaited<ReturnType<typeof engineInput>>, subs: Awaited<ReturnType<typeof loadSubscriptions>>, now: Date): Promise<PlannedMessage[]> {
+  const [planRows, chargeRows] = await Promise.all([
+    db.select().from(plans).where(eq(plans.shopId, shop.id)),
+    db.select().from(charges).where(eq(charges.shopId, shop.id)),
+  ]);
+  const out: PlannedMessage[] = [];
+  for (const c of planCharges(subs, planRows, chargeRows, now.getTime(), settings.billingDaysBefore)) {
+    const client = input.clients.find((x) => x.id === c.clientId);
+    if (!client) continue;
+    const id = uuid();
+    const created = await createCharge(settings.billingProvider as ProviderName, { id, amountCents: c.amountCents, description: c.description, dueAt: c.dueAt, customer: { name: client.name, phone: client.phone } });
+    await db.insert(charges).values({ id, shopId: shop.id, clientId: client.id, subscriptionId: c.subscriptionId, amountCents: c.amountCents, description: c.description,
+      status: "pendente", dueAt: c.dueAt, provider: settings.billingProvider, providerId: created.providerId, pixCode: created.pixCode, payUrl: created.payUrl, createdAt: now.toISOString() });
+    if (!canContact(client)) continue;
+    out.push({ kind: "cobranca", clientId: client.id, dedupeKey: `cobranca:${id}`,
+      body: `Oi, ${client.name.split(" ")[0]}! A mensalidade do ${c.description} é de ${(c.amountCents / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}. Pague pelo Pix copia e cola:\n${created.pixCode ?? created.payUrl ?? ""}` });
+  }
+  return out;
 }
 
 async function loadRules(db: Db, shopId: string): Promise<Rule[]> {
@@ -189,7 +242,7 @@ export async function applyReply(db: Db, shopId: string, messageId: string, repl
 
 /** Tudo o que o painel mostra. */
 export async function loadDashboard(db: Db, shop: Shop, now = new Date()) {
-  const [settings, clientRows, serviceRows, professionalRows, appts, messages, campaignRows, planRows, subRows, ruleRows, memberRows] = await Promise.all([
+  const [settings, clientRows, serviceRows, professionalRows, appts, messages, campaignRows, planRows, subRows, ruleRows, memberRows, blockRows, waitRows, productRows, moveRows, chargeRows] = await Promise.all([
     getSettings(db, shop.id),
     db.select().from(clients).where(eq(clients.shopId, shop.id)).orderBy(clients.name),
     db.select().from(services).where(eq(services.shopId, shop.id)).orderBy(services.name),
@@ -201,6 +254,11 @@ export async function loadDashboard(db: Db, shop: Shop, now = new Date()) {
     loadSubscriptions(db, shop.id),
     loadRules(db, shop.id),
     db.select().from(members).where(eq(members.shopId, shop.id)),
+    db.select().from(blocks).where(and(eq(blocks.shopId, shop.id), gt(blocks.endsAt, new Date(now.getTime() - 60 * 86_400_000).toISOString()))),
+    db.select().from(waitlist).where(eq(waitlist.shopId, shop.id)).orderBy(waitlist.day),
+    db.select().from(products).where(eq(products.shopId, shop.id)).orderBy(products.name),
+    db.select().from(stockMoves).where(and(eq(stockMoves.shopId, shop.id), gt(stockMoves.at, new Date(now.getTime() - 90 * 86_400_000).toISOString()))).orderBy(desc(stockMoves.at)),
+    db.select().from(charges).where(eq(charges.shopId, shop.id)).orderBy(desc(charges.createdAt)).limit(200),
   ]);
   const clientsView = clientRows.map((c) => {
     const visits = appts.filter((a) => a.clientId === c.id && a.status === "concluido");
@@ -216,6 +274,7 @@ export async function loadDashboard(db: Db, shop: Shop, now = new Date()) {
   return {
     shop, settings, clients: clientsView, services: serviceRows, professionals: professionalRows, appointments: appts, messages, campaigns: campaignRows,
     plans: planRows, subscriptions: subRows, rules: ruleRows, members: memberRows,
+    blocks: blockRows, waitlist: waitRows, products: productRows, stockMoves: moveRows, charges: chargeRows,
   };
 }
 
@@ -243,6 +302,10 @@ export async function seedDemo(db: Db, shop: Shop, now = new Date()) {
   await insertMany(plans, d.plans.map((r) => ({ ...r, shopId })));
   await insertMany(subscriptions, d.subscriptions.map((r) => ({ ...r, shopId })));
   await insertMany(crmRules, d.rules.map((r) => ({ ...r, shopId })));
+  await insertMany(products, d.products.map((r) => ({ ...r, shopId })));
+  await insertMany(stockMoves, d.stockMoves.map((r) => ({ ...r, shopId })));
+  await insertMany(blocks, d.blocks.map((r) => ({ ...r, shopId })));
+  await insertMany(waitlist, d.waitlist.map((r) => ({ ...r, shopId })));
   return true;
 }
 
@@ -250,6 +313,11 @@ export async function seedDemo(db: Db, shop: Shop, now = new Date()) {
 export async function resetWithDemo(db: Db, shop: Shop, now = new Date()) {
   await db.batch([
     db.delete(crmMessages).where(eq(crmMessages.shopId, shop.id)),
+    db.delete(charges).where(eq(charges.shopId, shop.id)),
+    db.delete(stockMoves).where(eq(stockMoves.shopId, shop.id)),
+    db.delete(products).where(eq(products.shopId, shop.id)),
+    db.delete(blocks).where(eq(blocks.shopId, shop.id)),
+    db.delete(waitlist).where(eq(waitlist.shopId, shop.id)),
     db.delete(subscriptions).where(eq(subscriptions.shopId, shop.id)),
     db.delete(plans).where(eq(plans.shopId, shop.id)),
     db.delete(crmRules).where(eq(crmRules.shopId, shop.id)),
