@@ -261,7 +261,7 @@ export default function Home() {
     </main>
     <footer><div className="wrap footer">
       <a href="#sistema" aria-label="Barbermark, início"><Logo width={132} /></a>
-      <nav aria-label="Menu do rodapé">{sections.map(([name, id]) => <a key={id} href={"#" + id}>{name}</a>)}<button type="button" onClick={() => privacy.current?.showModal()}>Privacidade</button></nav>
+      <nav aria-label="Menu do rodapé">{sections.map(([name, id]) => <a key={id} href={"#" + id}>{name}</a>)}<button type="button" onClick={() => privacy.current?.showModal()}>Privacidade</button><a href="/painel">Área da barbearia</a></nav>
       <small>© {new Date().getFullYear()} Barbermark</small>
     </div></footer>
     <dialog ref={lead} onClick={backdrop} className="modal" aria-labelledby="lead-title">

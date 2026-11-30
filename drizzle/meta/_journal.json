@@ -8,6 +8,13 @@
       "when": 1793944271716,
       "tag": "0000_leads",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1796001531108,
+      "tag": "0001_crm",
+      "breakpoints": true
     }
   ]
 }

@@ -1,0 +1,170 @@
+// API do painel da barbearia. Exige login (cabeçalhos de usuário da hospedagem)
+// e só lê ou altera dados da barbearia do próprio usuário.
+import { and, eq } from "drizzle-orm";
+import { z } from "zod";
+import { getDb } from "../../../db";
+import { appointments, clients, crmSettings, professionals, services } from "../../../db/schema";
+import {
+  applyReply, createShop, getShopForUser, hasConflict, loadDashboard, runAutomations, seedDemo, sendCampaign, uuid,
+} from "../../../lib/crm/store";
+
+const text = (max: number) => z.string().trim().min(1).max(max);
+const phone = z.string().trim().max(30).transform((s) => s.replace(/\D/g, "")).refine((s) => /^\d{10,13}$/.test(s), "Telefone inválido");
+const birthday = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().or(z.literal("").transform(() => null));
+
+const actions = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("criar_barbearia"), name: text(80) }),
+  z.object({ action: z.literal("dados_exemplo") }),
+  z.object({ action: z.literal("rodar_crm") }),
+  z.object({
+    action: z.literal("salvar_config"),
+    reminderEnabled: z.boolean(), reminderMinutes: z.number().int().min(5).max(240), reminderTemplate: text(600),
+    returnEnabled: z.boolean(), returnGraceDays: z.number().int().min(0).max(30), returnMinVisits: z.number().int().min(2).max(10), returnTemplate: text(600),
+    birthdayEnabled: z.boolean(), birthdayDiscount: text(40), birthdayTemplate: text(600),
+  }),
+  z.object({ action: z.literal("novo_cliente"), name: text(120), phone, birthday, consent: z.boolean() }),
+  z.object({ action: z.literal("autorizacao_cliente"), clientId: z.string().uuid(), consent: z.boolean() }),
+  z.object({ action: z.literal("novo_servico"), name: text(80), durationMin: z.number().int().min(5).max(480), priceCents: z.number().int().min(0).max(10_000_000) }),
+  z.object({ action: z.literal("novo_profissional"), name: text(80) }),
+  z.object({
+    action: z.literal("novo_agendamento"), clientId: z.string().uuid(), serviceId: z.string().uuid(),
+    professionalId: z.string().uuid(), startsAt: z.string().datetime(),
+  }),
+  z.object({
+    action: z.literal("status_agendamento"), appointmentId: z.string().uuid(),
+    status: z.enum(["agendado", "confirmado", "concluido", "cancelado", "faltou"]),
+  }),
+  z.object({
+    action: z.literal("nova_campanha"), name: text(80), message: text(600),
+    segment: z.enum(["todos", "inativos", "frequentes", "aniversariantes_mes"]),
+  }),
+  z.object({ action: z.literal("responder"), messageId: z.string().uuid(), reply: z.enum(["confirmar", "cancelar", "parar"]) }),
+]);
+
+class UserError extends Error {}
+
+function userId(req: Request) {
+  return req.headers.get("oai-authenticated-user-id");
+}
+
+async function state(userIdValue: string) {
+  const db = getDb();
+  const shop = await getShopForUser(db, userIdValue);
+  if (!shop) return { shop: null };
+  // Cada abertura do painel também roda o CRM, para nada ficar parado
+  // enquanto não houver um agendador externo chamando /api/crm/run.
+  await runAutomations(db, shop);
+  return loadDashboard(db, shop);
+}
+
+function failure(error: unknown) {
+  if (error instanceof UserError) return Response.json({ error: error.message }, { status: 400 });
+  const message = error instanceof Error ? `${error.message} ${error.cause instanceof Error ? error.cause.message : ""}` : "";
+  if (message.includes("no such table")) {
+    return Response.json({ error: "O banco ainda não tem as tabelas do painel. Publique o site para aplicar as migrations." }, { status: 503 });
+  }
+  console.error("Falha no painel Barbermark", error);
+  return Response.json({ error: "Algo deu errado. Tente novamente." }, { status: 500 });
+}
+
+export async function GET(req: Request) {
+  const user = userId(req);
+  if (!user) return Response.json({ error: "Faça login para acessar o painel." }, { status: 401 });
+  try {
+    return Response.json(await state(user));
+  } catch (error) {
+    return failure(error);
+  }
+}
+
+export async function POST(req: Request) {
+  const user = userId(req);
+  if (!user) return Response.json({ error: "Faça login para acessar o painel." }, { status: 401 });
+  const origin = req.headers.get("origin");
+  if (origin && origin !== new URL(req.url).origin) return Response.json({ error: "Origem inválida." }, { status: 403 });
+  const body = await req.text();
+  if (body.length > 8192) return Response.json({ error: "Dados muito longos." }, { status: 413 });
+  let parsed;
+  try {
+    parsed = actions.safeParse(JSON.parse(body));
+  } catch {
+    return Response.json({ error: "Dados inválidos." }, { status: 400 });
+  }
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    return Response.json({ error: `Confira os campos${issue?.path.length ? ` (${issue.path.join(".")})` : ""}.` }, { status: 400 });
+  }
+  const input = parsed.data;
+
+  try {
+    const db = getDb();
+    if (input.action === "criar_barbearia") {
+      await createShop(db, user, input.name);
+      return Response.json(await state(user));
+    }
+    const shop = await getShopForUser(db, user);
+    if (!shop) throw new UserError("Cadastre sua barbearia primeiro.");
+    const mine = <T extends { shopId: unknown; id: unknown }>(table: T, id: string) =>
+      and(eq(table.shopId as never, shop.id), eq(table.id as never, id));
+
+    switch (input.action) {
+      case "dados_exemplo":
+        if (!(await seedDemo(db, shop))) throw new UserError("Os dados de exemplo só podem ser criados numa barbearia sem clientes.");
+        break;
+      case "rodar_crm":
+        break; // state() abaixo já roda o CRM
+      case "salvar_config": {
+        const { action: _a, ...values } = input;
+        await db.update(crmSettings).set(values).where(eq(crmSettings.shopId, shop.id));
+        break;
+      }
+      case "novo_cliente":
+        await db.insert(clients).values({
+          id: uuid(), shopId: shop.id, name: input.name, phone: input.phone, birthday: input.birthday,
+          consent: input.consent, createdAt: new Date().toISOString(),
+        });
+        break;
+      case "autorizacao_cliente":
+        await db.update(clients).set({ consent: input.consent, ...(input.consent ? { optedOutAt: null } : {}) })
+          .where(mine(clients, input.clientId));
+        break;
+      case "novo_servico":
+        await db.insert(services).values({ id: uuid(), shopId: shop.id, name: input.name, durationMin: input.durationMin, priceCents: input.priceCents });
+        break;
+      case "novo_profissional":
+        await db.insert(professionals).values({ id: uuid(), shopId: shop.id, name: input.name });
+        break;
+      case "novo_agendamento": {
+        const [[client], [service], [professional]] = await Promise.all([
+          db.select().from(clients).where(mine(clients, input.clientId)).limit(1),
+          db.select().from(services).where(mine(services, input.serviceId)).limit(1),
+          db.select().from(professionals).where(mine(professionals, input.professionalId)).limit(1),
+        ]);
+        if (!client || !service || !professional) throw new UserError("Cliente, serviço ou profissional não encontrado.");
+        const startsAt = new Date(input.startsAt);
+        if (await hasConflict(db, shop.id, professional.id, startsAt, service.durationMin)) {
+          throw new UserError(`${professional.name} já tem um atendimento nesse horário.`);
+        }
+        await db.insert(appointments).values({
+          id: uuid(), shopId: shop.id, clientId: client.id, serviceId: service.id, professionalId: professional.id,
+          startsAt: startsAt.toISOString(), status: "agendado", createdAt: new Date().toISOString(),
+        });
+        break;
+      }
+      case "status_agendamento":
+        await db.update(appointments).set({ status: input.status }).where(mine(appointments, input.appointmentId));
+        break;
+      case "nova_campanha": {
+        const { action: _a, ...campaign } = input;
+        await sendCampaign(db, shop, campaign);
+        break;
+      }
+      case "responder":
+        if (!(await applyReply(db, shop.id, input.messageId, input.reply))) throw new UserError("Mensagem não encontrada.");
+        break;
+    }
+    return Response.json(await state(user));
+  } catch (error) {
+    return failure(error);
+  }
+}
