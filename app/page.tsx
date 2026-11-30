@@ -69,12 +69,12 @@ const commands = [
   { n: "026", service: "Barba + sobrancelha", value: "R$ 55,00" },
 ];
 
-/** Repete uma ação em intervalo, parando quando a pessoa prefere menos movimento. */
+/** Repete uma ação em intervalo. Roda também com "reduzir movimento" ligado:
+ *  aí só os efeitos visuais ficam discretos (ver motion.css), o conteúdo continua mudando. */
 function useTicker(ms: number, fn: () => void) {
   const saved = useRef(fn);
   useEffect(() => { saved.current = fn; });
   useEffect(() => {
-    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     const id = setInterval(() => saved.current(), ms);
     return () => clearInterval(id);
   }, [ms]);
@@ -163,11 +163,19 @@ function CrmInbox() {
     setRest(0); setShown(1); setChat((chat + 1) % chats.length);
   });
   const pick = (i: number) => { setChat(i); setShown(1); setTyping(false); setRest(0); };
+  const list = useRef<HTMLElement>(null);
+  // No celular, as conversas viram uma faixa com rolagem lateral: mantém a ativa à vista.
+  useEffect(() => {
+    const el = list.current;
+    const active = el?.querySelector<HTMLElement>("button.on");
+    if (!el || !active || el.scrollWidth <= el.clientWidth) return;
+    el.scrollTo({ left: active.offsetLeft - (el.clientWidth - active.offsetWidth) / 2, behavior: "smooth" });
+  }, [chat]);
   const next = lines[shown];
   const initials = (n: string) => n.split(" ").map((w) => w[0]).slice(0, 2).join("");
 
   return <div className="inbox glow" data-reveal aria-label="Prévia ilustrativa das conversas do CRM pelo WhatsApp">
-    <aside className="inbox-list">
+    <aside className="inbox-list" ref={list}>
       <div className="inbox-head"><b>Conversas</b><small><i className="live-dot" /> WhatsApp conectado</small></div>
       {chats.map((c, i) => <button type="button" key={c.name} className={i === chat ? "on" : ""} onClick={() => pick(i)}>
         <span className="avatar">{initials(c.name)}</span>

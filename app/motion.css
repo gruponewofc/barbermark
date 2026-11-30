@@ -193,7 +193,8 @@ body{background:#000}
 @media (max-width:860px){
   .inbox{grid-template-columns:1fr}
   .inbox-list{border-right:0;border-bottom:1px solid var(--line)}
-  .inbox-list{flex-direction:row;flex-wrap:nowrap;overflow-x:auto}
+  .inbox-list{flex-direction:row;flex-wrap:nowrap;overflow-x:auto;position:relative;scrollbar-width:none}
+  .inbox-list::-webkit-scrollbar{display:none}
   .inbox-head{display:none}
   .inbox-list button{grid-template-columns:auto;justify-items:center;gap:6px;min-width:96px;border-bottom:0;border-right:1px solid #161b15;padding:12px 10px}
   .inbox-list button.on{box-shadow:inset 0 -3px 0 var(--green)}
