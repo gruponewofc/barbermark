@@ -1,6 +1,6 @@
 :root{color-scheme:dark;--ink:#f4f5ef;--sub:#bec5b8;--green:#a3f910;--darkgreen:#41660b;--line:#262b24;--white:#fff;--dark:#101210;--shadow:0 22px 56px #28371d24}
 *{box-sizing:border-box}
-body{margin:0;background:#000;color:var(--ink);font:16px/1.55 Arial,Helvetica,sans-serif}
+body{margin:0;background:#000;color:var(--ink);font:16px/1.55 Inter,Arial,Helvetica,sans-serif}
 html{scroll-behavior:smooth}
 button,input{font:inherit}
 button{cursor:pointer}
