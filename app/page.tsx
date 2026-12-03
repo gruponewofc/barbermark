@@ -186,7 +186,7 @@ function CrmInbox() {
 
   return <div className="inbox glow" data-reveal aria-label="Prévia ilustrativa das conversas do CRM pelo WhatsApp">
     <aside className="inbox-list" ref={list}>
-      <div className="inbox-head"><b>Conversas</b><small><i className="live-dot" /> WhatsApp conectado</small></div>
+      <div className="inbox-head"><b>Conversas</b><small><i className="live-dot" /> via WhatsApp</small></div>
       {chats.map((c, i) => <button type="button" key={c.name} className={i === chat ? "on" : ""} onClick={() => pick(i)}>
         <span className="avatar">{initials(c.name)}</span>
         <span className="who"><b>{c.name}</b><small>{c.lines[i === chat ? Math.min(shown, c.lines.length) - 1 : c.lines.length - 1].text}</small></span>

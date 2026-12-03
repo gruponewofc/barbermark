@@ -237,7 +237,7 @@ export default function Painel() {
     <div className={"pn-app" + (viewAs ? " with-viewas" : "")}>
       <aside className="pn-side">
         <Link href="/" className="pn-logo"><img src="/logo-green.png" alt="Barbermark" width={138} /></Link>
-        <div className="pn-shop"><span className="avatar">{initials(me?.name ?? data.shop.name)}</span><div><b>{me ? me.name : data.shop.name}</b><small><i className="live-dot" /> {role === "dono" ? "WhatsApp conectado" : `Área: ${ROLE_LABEL[role]}`}</small></div></div>
+        <div className="pn-shop"><span className="avatar">{initials(me?.name ?? data.shop.name)}</span><div><b>{me ? me.name : data.shop.name}</b><small><i className="live-dot" /> {role === "dono" ? "WhatsApp: modo de teste" : `Área: ${ROLE_LABEL[role]}`}</small></div></div>
         <nav aria-label="Seções do painel">
           {views.map((v) => <button key={v.id} type="button" className={shown === v.id ? "on" : ""} aria-current={shown === v.id ? "page" : undefined} onClick={() => setView(v.id)}>
             <Icon name={v.icon} size={18} /><span className="long">{v.label}</span><span className="short">{v.short}</span>{v.id === "conversas" && replies > 0 && <em>{replies}</em>}
