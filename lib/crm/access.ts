@@ -29,7 +29,25 @@ export const PAYMENT_LABEL: Record<PaymentMethod, string> = { pix: "Pix", dinhei
 // ---------------------------------------------------------------------------
 // Planos
 // ---------------------------------------------------------------------------
-export type PlanLike = { id: string; name: string; priceCents: number; serviceIds: string[]; quantity: number | null; discountPct: number; removedAt?: string | null };
+export type PlanLike = {
+  id: string; name: string; priceCents: number; serviceIds: string[]; quantity: number | null; discountPct: number; removedAt?: string | null;
+  /** Quantidade de cada serviço por mês (null = ilimitado). Sem isso, vale "quantity" para todos juntos. */
+  limits?: Record<string, number | null> | null;
+  perks?: string[];
+};
+
+/** Linha do banco → plano pronto para usar (os campos JSON viram objetos). */
+export function parsePlanRow<T extends { serviceIds: string; limits?: string | null; perks?: string | null }>(row: T) {
+  const read = <V>(raw: string | null | undefined, fallback: V): V => { try { return raw ? JSON.parse(raw) as V : fallback; } catch { return fallback; } };
+  return { ...row, serviceIds: read<string[]>(row.serviceIds, []), limits: read<Record<string, number | null> | null>(row.limits, null), perks: read<string[]>(row.perks, []) };
+}
+
+/** Quantos usos por mês o plano dá para este serviço (null = ilimitado, 0 = não inclui). */
+export function planLimit(plan: PlanLike, serviceId: string): number | null {
+  if (!plan.serviceIds.includes(serviceId)) return 0;
+  if (plan.limits && serviceId in plan.limits) return plan.limits[serviceId];
+  return plan.quantity;
+}
 export type SubLike = { id: string; clientId: string; planId: string; renewsAt: string; status: string; startedAt: string };
 export type ApptLike = { id: string; clientId: string; startsAt: string; status: string; serviceId: string; subscriptionId?: string | null };
 
@@ -51,11 +69,11 @@ export function subStatus(sub: SubLike, now: number) {
 }
 
 /** Quantas vezes o plano foi usado no ciclo atual (do último pagamento até a renovação). */
-export function planUsage(sub: SubLike, appointments: ApptLike[]) {
+export function planUsage(sub: SubLike, appointments: ApptLike[], serviceId?: string) {
   const end = Date.parse(sub.renewsAt);
   const start = Date.parse(addMonth(sub.renewsAt, -1));
   return appointments.filter((a) => a.subscriptionId === sub.id && a.status !== "cancelado" && a.status !== "faltou"
-    && Date.parse(a.startsAt) >= start && Date.parse(a.startsAt) < end).length;
+    && Date.parse(a.startsAt) >= start && Date.parse(a.startsAt) < end && (!serviceId || a.serviceId === serviceId)).length;
 }
 
 /** O plano do cliente cobre este serviço agora? Devolve quanto ainda resta e o desconto para o resto. */
@@ -64,8 +82,11 @@ export function coverage(clientId: string, serviceId: string, subs: SubLike[], p
     if (sub.clientId !== clientId || subStatus(sub, now) !== "ativo") continue;
     const plan = plans.find((p) => p.id === sub.planId);
     if (!plan) continue;
-    const used = planUsage(sub, appointments);
-    const remaining = plan.quantity === null ? Infinity : Math.max(0, plan.quantity - used);
+    // Com quantidade por serviço, cada um tem a sua conta (ex.: 4 cortes e 2 barbas).
+    const perService = !!plan.limits && serviceId in plan.limits;
+    const used = planUsage(sub, appointments, perService ? serviceId : undefined);
+    const limit = planLimit(plan, serviceId);
+    const remaining = limit === null ? Infinity : Math.max(0, limit - used);
     const included = plan.serviceIds.includes(serviceId);
     return { sub, plan, used, remaining, covered: included && remaining > 0, discountPct: included ? 0 : plan.discountPct };
   }

@@ -564,3 +564,20 @@
 .cl-total{margin:12px 0 0;padding:10px 14px;border-radius:12px;background:#14210b;border:1px solid #2b3823;font-size:13.5px;color:var(--sub)}
 .cl-total b{color:var(--ink)}
 .pn-wa-demo{margin:12px 0 0;padding:10px 14px;border-radius:12px;background:#2a2a14;border:1px solid #4a4a1c;color:#f3e27a;font-size:13px}
+
+/* Plano montado pelo dono */
+.pn-plan-items{display:grid;gap:8px}
+.pn-plan-item{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:8px 10px;border-radius:12px;border:1px solid transparent}
+.pn-plan-item.on{border-color:#2b3823;background:#10160d}
+.pn-plan-qty{display:flex;align-items:center;gap:6px}
+.pn-plan-qty input[type=number]{width:56px;text-align:center;padding:6px}
+.pn-check.small{font-size:12px}
+.pn-perk{display:flex;gap:8px;align-items:center;margin-bottom:6px}
+.pn-perk input{flex:1}
+.pn-inline-svc{display:grid;grid-template-columns:1fr 110px 70px auto;gap:8px;align-items:center;margin-top:6px}
+.pn-inline-svc .pn-link-btn{grid-column:1/-1}
+.pn-plan-preview{display:grid;gap:8px}
+.pn-plan-preview>small{color:var(--sub);font-weight:700;font-size:12.5px}
+.cl-usage{display:grid;gap:4px;margin-top:6px}
+@media (max-width:520px){.pn-inline-svc{grid-template-columns:1fr 1fr}}
+.pn-plan-empty{display:grid;gap:10px;align-content:start;border-style:dashed}

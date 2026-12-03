@@ -13,7 +13,7 @@ import { sql } from "drizzle-orm";
 import { crmMessages, whatsappConnections } from "../../../db/schema";
 import { dispatchPending, getConnection, publicConnection, refreshStatus } from "../../../lib/whatsapp/service";
 import { disconnect as zapiDisconnect, sendText as zapiSendText, setReceivedWebhook } from "../../../lib/whatsapp/zapi";
-import { addMonth, can, coverage, scope, subStatus, type Role, type Viewer } from "../../../lib/crm/access";
+import { addMonth, can, coverage, parsePlanRow, scope, subStatus, type Role, type Viewer } from "../../../lib/crm/access";
 import { TRIGGERS, type RuleTrigger } from "../../../lib/crm/engine";
 import {
   applyReply, createShop, getSettings, loadDashboard, resetWithDemo, resolveAccess, runAutomations, seedDemo, sendCampaign, sendManual, uuid,
@@ -40,7 +40,9 @@ const rule = {
 };
 const plan = {
   name: text(80), description: z.string().trim().max(200).default(""), priceCents: money,
-  serviceIds: z.array(id).min(1).max(30), quantity: z.number().int().min(1).max(100).nullable(), discountPct: z.number().int().min(0).max(100),
+  serviceIds: z.array(id).max(30), quantity: z.number().int().min(1).max(100).nullable(), discountPct: z.number().int().min(0).max(100),
+  limits: z.record(id, z.number().int().min(1).max(100).nullable()).optional(),
+  perks: z.array(z.string().trim().min(1).max(120)).max(10).optional(),
 };
 
 const hhmm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
@@ -328,7 +330,7 @@ export async function POST(req: Request) {
               db.select().from(subscriptions).where(eq(subscriptions.shopId, shop.id)),
               db.select().from(appointments).where(and(eq(appointments.shopId, shop.id), eq(appointments.clientId, appt.clientId))),
             ]);
-            const cov = coverage(appt.clientId, appt.serviceId, subRows, planRows.map((p) => ({ ...p, serviceIds: JSON.parse(p.serviceIds) as string[] })), apptRows, Date.now());
+            const cov = coverage(appt.clientId, appt.serviceId, subRows, planRows.map(parsePlanRow), apptRows, Date.now());
             if (!cov?.covered) throw new UserError("O plano do cliente não cobre esse serviço agora.");
             Object.assign(set, { subscriptionId: cov.sub.id, priceCents: 0, paymentMethod: "plano" });
           } else if (input.paymentMethod) {
@@ -381,9 +383,12 @@ export async function POST(req: Request) {
         break;
       case "novo_plano":
       case "editar_plano": {
+        const perks = input.perks ?? [];
+        if (!input.serviceIds.length && !perks.length) throw new UserError("Coloque pelo menos um serviço ou escreva um benefício no plano.");
+        const limits = input.limits ? Object.fromEntries(input.serviceIds.map((s) => [s, input.limits![s] ?? null])) : null;
         const values = {
           name: input.name, description: input.description, priceCents: input.priceCents, serviceIds: JSON.stringify(input.serviceIds),
-          quantity: input.quantity, discountPct: input.discountPct,
+          quantity: input.quantity, discountPct: input.discountPct, limits: limits ? JSON.stringify(limits) : null, perks: JSON.stringify(perks),
         };
         if (input.action === "novo_plano") await db.insert(plans).values({ id: uuid(), shopId: shop.id, createdAt: nowIso, ...values });
         else await db.update(plans).set(values).where(mine(plans, input.planId));

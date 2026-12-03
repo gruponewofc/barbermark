@@ -10,7 +10,7 @@ import { createCharge, type ProviderName } from "../payments";
 import { dispatchPending, getConnection } from "../whatsapp/service";
 import { planCharges } from "./billing";
 import { longDayLabel, waitlistMatches, waitlistMessage, type Block } from "./schedule";
-import { subStatus, type Viewer } from "./access";
+import { parsePlanRow, subStatus, type Viewer } from "./access";
 import { buildDemo } from "./demo";
 import {
   canContact, DEFAULT_TEMPLATES, planAutomations, planCampaign, planRules, returnInfo, visitChain,
@@ -189,7 +189,7 @@ async function loadRules(db: Db, shopId: string): Promise<Rule[]> {
 
 async function loadPlans(db: Db, shopId: string) {
   const rows = await db.select().from(plans).where(eq(plans.shopId, shopId)).orderBy(plans.priceCents);
-  return rows.map((p) => ({ ...p, serviceIds: JSON.parse(p.serviceIds) as string[] }));
+  return rows.map(parsePlanRow);
 }
 
 async function loadSubscriptions(db: Db, shopId: string) {

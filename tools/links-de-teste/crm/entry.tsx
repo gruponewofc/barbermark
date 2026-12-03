@@ -6,7 +6,7 @@
 // "Ver como" para testar as áreas da recepção, do barbeiro e do cliente.
 import { createRoot } from "react-dom/client";
 import Painel from "/home/user/barbermark/app/painel/page";
-import { addMonth, can, coverage, scope, subStatus, type Role, type Viewer } from "/home/user/barbermark/lib/crm/access";
+import { addMonth, can, coverage, parsePlanRow, scope, subStatus, type Role, type Viewer } from "/home/user/barbermark/lib/crm/access";
 import { buildDemo } from "/home/user/barbermark/lib/crm/demo";
 import { planCharges } from "/home/user/barbermark/lib/crm/billing";
 import { createCharge } from "/home/user/barbermark/lib/payments";
@@ -64,7 +64,7 @@ async function loadAll(db: Db): Promise<Data | null> {
     clients: by.clients as unknown as Data["clients"], services: by.services as unknown as Data["services"],
     professionals: (by.professionals as unknown as Data["professionals"]).map((p) => ({ commissionPct: 40, ...p })),
     rawAppointments: by.appointments, messages: by.messages, campaigns: by.campaigns,
-    plans: by.plans.map((p) => ({ ...p, serviceIds: typeof p.serviceIds === "string" ? JSON.parse(p.serviceIds) : p.serviceIds })) as unknown as Data["plans"],
+    plans: by.plans.map((p) => parsePlanRow({ ...p, serviceIds: typeof p.serviceIds === "string" ? p.serviceIds : JSON.stringify(p.serviceIds ?? []), limits: (p.limits as string) ?? null, perks: (p.perks as string) ?? null })) as unknown as Data["plans"],
     subscriptions: by.subscriptions as unknown as Data["subscriptions"],
     rules: by.rules as unknown as Rule[], members: by.members,
     blocks: by.blocks as unknown as Block[], waitlist: by.waitlist, products: by.products,
@@ -396,10 +396,14 @@ async function handle(db: Db, body: Record<string, unknown>, viewer: Viewer) {
     case "novo_plano":
     case "editar_plano": {
       const serviceIds = Array.isArray(body.serviceIds) ? body.serviceIds.map(String) : [];
-      if (!serviceIds.length) throw new UserError("Escolha ao menos um serviço do plano.");
+      const perks = (Array.isArray(body.perks) ? body.perks : []).map((t: unknown) => String(t).trim().slice(0, 120)).filter(Boolean).slice(0, 10);
+      if (!serviceIds.length && !perks.length) throw new UserError("Coloque pelo menos um serviço ou escreva um benefício no plano.");
+      const rawLimits = body.limits && typeof body.limits === "object" ? body.limits as Record<string, unknown> : null;
+      const limits = rawLimits ? Object.fromEntries(serviceIds.map((id: string) => [id, rawLimits[id] == null ? null : Math.max(1, Math.min(100, Number(rawLimits[id])))])) : null;
       const values = {
         name: text(body.name, 80, "nome"), description: String(body.description ?? "").slice(0, 200), priceCents: Number(body.priceCents),
-        serviceIds: JSON.stringify(serviceIds), quantity: body.quantity === null ? null : Number(body.quantity), discountPct: Number(body.discountPct ?? 0),
+        serviceIds: JSON.stringify(serviceIds), quantity: body.quantity == null ? null : Number(body.quantity), discountPct: Number(body.discountPct ?? 0),
+        limits: limits ? JSON.stringify(limits) : null, perks: JSON.stringify(perks),
       };
       if (action === "novo_plano") return db.collection("plans").doc(uuid()).set({ ...values, createdAt: now.toISOString() });
       return db.collection("plans").doc(String(body.planId)).update(values);

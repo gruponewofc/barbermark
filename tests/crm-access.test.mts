@@ -50,3 +50,20 @@ test("o cliente não vê nome nem telefone de outros clientes", () => {
   assert.equal(v.messages.length, 0);
   assert.equal((v.professionals[0] as { commissionPct?: number }).commissionPct, undefined);
 });
+
+test("plano montado pelo dono: cada serviço com sua quantidade", async () => {
+  const { coverage, parsePlanRow, planLimit } = await import("../lib/crm/access.ts");
+  const plan = parsePlanRow({ id: "pl", name: "Plano B", priceCents: 15000, quantity: null, discountPct: 0,
+    serviceIds: JSON.stringify(["corte", "barba"]), limits: JSON.stringify({ corte: 4, barba: null }), perks: JSON.stringify(["Cerveja na faixa"]) });
+  assert.equal(planLimit(plan, "corte"), 4);
+  assert.equal(planLimit(plan, "barba"), null);
+  assert.equal(planLimit(plan, "sobrancelha"), 0);
+  assert.deepEqual(plan.perks, ["Cerveja na faixa"]);
+  const now = Date.parse("2026-12-10T12:00:00Z");
+  const sub = { id: "s", clientId: "c", planId: "pl", startedAt: "2026-11-20T00:00:00Z", renewsAt: "2026-12-20T00:00:00Z", lastPaidAt: "2026-11-20T00:00:00Z", status: "ativo" };
+  const used = [1, 2, 3, 4].map((i) => ({ id: "a" + i, clientId: "c", startsAt: `2026-12-0${i}T12:00:00Z`, status: "concluido", serviceId: "corte", subscriptionId: "s" }));
+  const corte = coverage("c", "corte", [sub], [plan], used, now);
+  assert.equal(corte?.covered, false); // os 4 cortes já foram usados
+  const barba = coverage("c", "barba", [sub], [plan], used, now);
+  assert.equal(barba?.covered, true); // barba é à vontade e não divide a conta com o corte
+});

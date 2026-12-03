@@ -175,6 +175,10 @@ export const plans = sqliteTable("plans", {
   serviceIds: text("service_ids").notNull(),
   // Usos por mês; vazio = ilimitado.
   quantity: integer("quantity"),
+  // JSON { serviceId: usos por mês | null (ilimitado) }: quantidade de cada serviço.
+  limits: text("limits"),
+  // JSON com benefícios que o dono escreve livremente (ex.: "1 cerveja por visita").
+  perks: text("perks"),
   // Desconto nos serviços fora do plano, em %.
   discountPct: integer("discount_pct").notNull().default(0),
   removedAt: text("removed_at"),

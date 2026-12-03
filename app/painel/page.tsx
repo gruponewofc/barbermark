@@ -6,7 +6,7 @@ import { createPortal } from "react-dom";
 import type { FormEvent, ReactNode } from "react";
 import { Effects, Icon, type IconName } from "../effects";
 import { canContact, render, segmentClients, TRIGGERS, type Appointment as EngineAppointment, type RuleTrigger, type Segment } from "../../lib/crm/engine";
-import { coverage, planUsage, subStatus, PAYMENT_LABEL, ROLE_LABEL, type PaymentMethod, type Role } from "../../lib/crm/access";
+import { coverage, planLimit, planUsage, subStatus, PAYMENT_LABEL, ROLE_LABEL, type PaymentMethod, type Role } from "../../lib/crm/access";
 import { chargeStatus } from "../../lib/crm/billing";
 import { at as atTime, DEFAULT_HOURS, dayOffRange, openSlots, parseHours, slotProblem, waitlistMatches, WEEKDAYS, workWindow, type Block, type WeekHours } from "../../lib/crm/schedule";
 import "../motion.css";
@@ -46,7 +46,31 @@ type Attachment =
   | { type: "location"; label: string; lat?: number; lng?: number };
 const parseAttachment = (raw?: string | null): Attachment | null => { if (!raw) return null; try { return JSON.parse(raw) as Attachment; } catch { return null; } };
 type Campaign = { id: string; name: string; segment: string; message: string; sentAt: string | null; recipients: number };
-type Plan = { id: string; name: string; description?: string | null; priceCents: number; serviceIds: string[]; quantity: number | null; discountPct: number; removedAt?: string | null };
+type Plan = {
+  id: string; name: string; description?: string | null; priceCents: number; serviceIds: string[]; quantity: number | null; discountPct: number; removedAt?: string | null;
+  limits?: Record<string, number | null> | null; perks?: string[];
+};
+/** O que tem no plano, item por item (ex.: "4 cortes por mês", "Barba à vontade"). */
+function planItems(p: Plan, services: Service[]) {
+  return p.serviceIds.map((id) => ({ id, name: services.find((s) => s.id === id)?.name ?? "", limit: planLimit(p, id) })).filter((x) => x.name);
+}
+const perService = (p: Plan) => !!p.limits && Object.keys(p.limits).length > 0;
+function PlanIncludes({ plan, services }: { plan: Plan; services: Service[] }) {
+  const items = planItems(plan, services);
+  return <ul>
+    {perService(plan) || items.length === 1
+      ? items.map((x) => <li key={x.id}><Icon name="check" /> <span>{x.limit === null ? <><b>{x.name}</b> à vontade</> : <><b>{x.limit}×</b> {x.name} por mês</>}</span></li>)
+      : items.length > 0 && <li><Icon name="check" /> {plan.quantity === null ? "À vontade" : `${plan.quantity} por mês`}: {items.map((x) => x.name).join(", ")}</li>}
+    {(plan.perks ?? []).map((t, i) => <li key={"p" + i}><Icon name="check" /> {t}</li>)}
+    {plan.discountPct > 0 && <li><Icon name="check" /> {plan.discountPct}% de desconto nos outros serviços</li>}
+  </ul>;
+}
+/** Uso do mês: "Corte 2/4 · Barba 1/2" quando cada serviço tem sua quantidade. */
+function usageText(sub: Sub, plan: Plan | undefined, services: Service[], appointments: Appointment[]) {
+  if (!plan) return `usou ${planUsage(sub, appointments)} no mês`;
+  if (!perService(plan)) { const used = planUsage(sub, appointments); return `usou ${used}${plan.quantity ? ` de ${plan.quantity}` : ""} no mês`; }
+  return planItems(plan, services).map((x) => `${x.name} ${planUsage(sub, appointments, x.id)}${x.limit === null ? "" : `/${x.limit}`}`).join(" · ");
+}
 type Sub = { id: string; clientId: string; planId: string; planName: string; startedAt: string; renewsAt: string; lastPaidAt: string | null; status: string };
 type RuleRow = { id: string; name: string; trigger: RuleTrigger; offset: number; serviceId: string | null; professionalId: string | null; message: string; enabled: boolean };
 type Member = { id: string; name: string; email: string; role: string };
@@ -537,7 +561,7 @@ function AppointmentDrawer({ appt, data, now, client, busy, act, openChat, onClo
         <dt>Quando</dt><dd>{longDay(dayKey(appt.startsAt))}, {hhmm(appt.startsAt)}</dd>
         <dt>Serviço</dt><dd>{appt.serviceName} · {appt.durationMin} min</dd>
         <dt>Barbeiro</dt><dd>{appt.professionalName}</dd>
-        {cov && <><dt>Plano</dt><dd>{cov.plan.name} · {cov.plan.quantity === null ? "ilimitado" : `restam ${cov.remaining} de ${cov.plan.quantity}`}{!cov.covered && cov.discountPct ? ` · ${cov.discountPct}% de desconto neste serviço` : ""}</dd></>}
+        {cov && <><dt>Plano</dt><dd>{cov.plan.name} · {cov.covered || cov.plan.serviceIds.includes(appt.serviceId) ? (planLimit(cov.plan, appt.serviceId) === null ? "à vontade" : `restam ${cov.remaining} de ${planLimit(cov.plan, appt.serviceId)}`) : "serviço fora do plano"}{!cov.covered && cov.discountPct ? ` · ${cov.discountPct}% de desconto neste serviço` : ""}</dd></>}
         {appt.paymentMethod && <><dt>Pagamento</dt><dd>{PAYMENT_LABEL[appt.paymentMethod as PaymentMethod] ?? appt.paymentMethod}</dd></>}
       </dl>
       {photo && <div className="pn-ref"><small>Foto de referência que o cliente mandou</small><AttachmentView a={photo} /></div>}
@@ -1238,7 +1262,6 @@ function Planos({ data, now, busy, act }: Props) {
   const late = subs.filter((x) => subStatus(x, now) === "atrasado");
   const mrr = subs.reduce((s, x) => s + (data.plans.find((p) => p.id === x.planId)?.priceCents ?? 0), 0);
   const name = (id: string) => data.clients.find((c) => c.id === id)?.name ?? "Cliente";
-  const svcName = (id: string) => data.services.find((x) => x.id === id)?.name ?? "";
   return <>
     <Head eyebrow="Clube de assinatura" title="Planos">
       <button type="button" className="mini" onClick={() => setAdding(true)}><Icon name="plus" /> Nova assinatura</button>
@@ -1256,25 +1279,25 @@ function Planos({ data, now, busy, act }: Props) {
           <div className="pn-plan-top"><b>{p.name}</b>{boss && <button type="button" className="pn-icon-btn sm" aria-label={`Editar ${p.name}`} onClick={() => setEditing(p)}><Icon name="edit" /></button>}</div>
           <strong>{money(p.priceCents)}<small>/mês</small></strong>
           {p.description && <p className="pn-muted small">{p.description}</p>}
-          <ul>
-            <li><Icon name="check" /> {p.quantity === null ? "Ilimitado" : `${p.quantity} por mês`}: {p.serviceIds.map(svcName).filter(Boolean).join(", ")}</li>
-            {p.discountPct > 0 && <li><Icon name="check" /> {p.discountPct}% de desconto nos outros serviços</li>}
-          </ul>
+          <PlanIncludes plan={p} services={data.services} />
           <span className="pn-pill">{count} assinante{count === 1 ? "" : "s"}</span>
         </article>;
       })}
-      {!plans.length && <p className="pn-muted">Nenhum plano ainda.{boss ? " Crie o primeiro no botão “Novo plano”." : ""}</p>}
+      {!plans.length && (boss ? <article className="pn-card pn-plan pn-plan-empty glow">
+        <b>Monte o primeiro plano da sua barbearia</b>
+        <p className="pn-muted small">Você decide tudo: o nome, o preço, quais serviços entram e quantos de cada por mês. Também dá para escrever benefícios do seu jeito.</p>
+        <button type="button" className="cta" onClick={() => setEditing("novo")}><Icon name="plus" /> Criar plano</button>
+      </article> : <p className="pn-muted">Nenhum plano ainda.</p>)}
     </div>
     <section className="pn-card glow">
       <div className="pn-card-head"><div><small>Quem assina</small><strong>Assinantes</strong></div></div>
       <ul className="pn-next">
         {subs.sort((a, b) => a.renewsAt.localeCompare(b.renewsAt)).map((x) => {
           const plan = data.plans.find((p) => p.id === x.planId);
-          const used = planUsage(x, data.appointments);
           const st = subStatus(x, now);
           return <li key={x.id}>
             <span className="avatar sm">{initials(name(x.clientId))}</span>
-            <div><b>{name(x.clientId)}</b><small>{x.planName} · usou {used}{plan?.quantity ? ` de ${plan.quantity}` : ""} no mês · {st === "atrasado" ? `venceu em ${shortDate(x.renewsAt)}` : `renova em ${shortDate(x.renewsAt)}`}</small></div>
+            <div><b>{name(x.clientId)}</b><small>{x.planName} · {usageText(x, plan, data.services, data.appointments)} · {st === "atrasado" ? `venceu em ${shortDate(x.renewsAt)}` : `renova em ${shortDate(x.renewsAt)}`}</small></div>
             <span className={"tag " + (st === "atrasado" ? "cancelado" : "confirmado")}>{st === "atrasado" ? "Atrasado" : "Em dia"}</span>
             <button type="button" className="mini" disabled={busy} onClick={() => act({ action: "registrar_pagamento", subscriptionId: x.id }, `Pagamento registrado. Próximo: ${shortDate(new Date(Date.parse(x.renewsAt) + 30 * DAY).toISOString())}.`)}>Registrar pagamento</button>
             <button type="button" className="mini danger" disabled={busy} onClick={() => act({ action: "cancelar_assinatura", subscriptionId: x.id }, "Assinatura cancelada.")}>Cancelar</button>
@@ -1296,37 +1319,104 @@ function Planos({ data, now, busy, act }: Props) {
   </>;
 }
 
+type PlanItem = { on: boolean; qty: number; unlimited: boolean };
 function PlanForm({ data, plan, busy, act, onClose }: { data: Dashboard; plan: Plan | null; busy: boolean; act: Act; onClose: () => void }) {
-  const [unlimited, setUnlimited] = useState(plan ? plan.quantity === null : false);
+  const services = current(data.services);
+  const [name, setName] = useState(plan?.name ?? "");
+  const [description, setDescription] = useState(plan?.description ?? "");
+  const [price, setPrice] = useState(plan ? (plan.priceCents / 100).toFixed(2).replace(".", ",") : "");
+  const [discount, setDiscount] = useState(String(plan?.discountPct ?? 0));
+  // Cada serviço com a sua quantidade: o dono monta do jeito dele (ex.: 4 cortes + 2 barbas).
+  const [items, setItems] = useState<Record<string, PlanItem>>(() => Object.fromEntries((plan?.serviceIds ?? []).map((id) => {
+    const lim = plan ? planLimit(plan, id) : null;
+    return [id, { on: true, qty: lim ?? 4, unlimited: lim === null }];
+  })));
+  const [perks, setPerks] = useState<string[]>(plan?.perks?.length ? plan.perks : [""]);
+  const [newSvc, setNewSvc] = useState(false);
+  const item = (id: string): PlanItem => items[id] ?? { on: false, qty: 4, unlimited: false };
+  const setItem = (id: string, patch: Partial<PlanItem>) => setItems((m) => ({ ...m, [id]: { ...item(id), ...patch } }));
+  const chosen = services.filter((x) => item(x.id).on);
+  const cleanPerks = perks.map((t) => t.trim()).filter(Boolean);
+  const cents = toCents(price);
+  const preview: Plan = {
+    id: "preview", name: name || "Nome do plano", description, priceCents: cents && !Number.isNaN(cents) ? cents : 0, discountPct: Number(discount) || 0,
+    serviceIds: chosen.map((x) => x.id), quantity: null, perks: cleanPerks,
+    limits: Object.fromEntries(chosen.map((x) => [x.id, item(x.id).unlimited ? null : item(x.id).qty])),
+  };
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    const f = new FormData(e.currentTarget);
-    const price = toCents(String(f.get("price") ?? ""));
-    if (price === null || Number.isNaN(price)) return;
+    if (cents === null || Number.isNaN(cents)) return;
     const payload = {
       action: plan ? "editar_plano" : "novo_plano", ...(plan ? { planId: plan.id } : {}),
-      name: String(f.get("name")).trim(), description: String(f.get("description") ?? "").trim(), priceCents: price,
-      serviceIds: f.getAll("services").map(String), quantity: unlimited ? null : Number(f.get("quantity")), discountPct: Number(f.get("discount") || 0),
+      name: name.trim(), description: description.trim(), priceCents: cents, discountPct: Number(discount) || 0,
+      serviceIds: preview.serviceIds, limits: preview.limits, quantity: null, perks: cleanPerks,
     };
     if (await act(payload, plan ? "Plano atualizado." : "Plano criado.")) onClose();
   }
   return <Drawer title={plan ? "Editar plano" : "Novo plano"} onClose={onClose}>
     <form className="pn-form" onSubmit={submit}>
-      <label>Nome do plano<input id="pl-name" name="name" required maxLength={80} defaultValue={plan?.name} placeholder="Ex.: Plano Corte" /></label>
-      <label>Descrição (opcional)<input id="pl-desc" name="description" maxLength={200} defaultValue={plan?.description ?? ""} placeholder="Ex.: 4 cortes por mês" /></label>
-      <label>Preço por mês<div className="pn-money"><span>R$</span><input id="pl-price" name="price" required inputMode="decimal" defaultValue={plan ? (plan.priceCents / 100).toFixed(2).replace(".", ",") : ""} pattern="[0-9.]*([,][0-9]{1,2})?" /></div></label>
-      <fieldset className="pn-fieldset"><legend>Serviços incluídos</legend>
-        {current(data.services).map((s) => <label key={s.id} className="pn-check"><input type="checkbox" name="services" value={s.id} defaultChecked={plan?.serviceIds.includes(s.id)} /> {s.name}</label>)}
+      <label>Nome do plano<input id="pl-name" required maxLength={80} value={name} onChange={(e) => setName(e.target.value)} placeholder="Você escolhe o nome" /></label>
+      <label>Preço por mês<div className="pn-money"><span>R$</span><input id="pl-price" required inputMode="decimal" value={price} onChange={(e) => setPrice(e.target.value)} pattern="[0-9.]*([,][0-9]{1,2})?" placeholder="0,00" /></div></label>
+      <label>Descrição (opcional)<input id="pl-desc" maxLength={200} value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Uma frase para o cliente entender o plano" /></label>
+
+      <fieldset className="pn-fieldset pn-plan-items"><legend>Serviços do plano e quantidade por mês</legend>
+        {services.map((x) => {
+          const it = item(x.id);
+          return <div key={x.id} className={"pn-plan-item" + (it.on ? " on" : "")}>
+            <label className="pn-check"><input type="checkbox" checked={it.on} onChange={(e) => setItem(x.id, { on: e.target.checked })} /> {x.name}</label>
+            {it.on && <div className="pn-plan-qty">
+              {!it.unlimited && <><button type="button" className="pn-icon-btn sm" aria-label={`Menos ${x.name}`} onClick={() => setItem(x.id, { qty: Math.max(1, it.qty - 1) })}>−</button>
+                <input aria-label={`Quantidade de ${x.name} por mês`} type="number" min={1} max={100} value={it.qty} onChange={(e) => setItem(x.id, { qty: Math.max(1, Math.min(100, Number(e.target.value) || 1)) })} />
+                <button type="button" className="pn-icon-btn sm" aria-label={`Mais ${x.name}`} onClick={() => setItem(x.id, { qty: Math.min(100, it.qty + 1) })}>+</button></>}
+              <label className="pn-check small"><input type="checkbox" checked={it.unlimited} onChange={(e) => setItem(x.id, { unlimited: e.target.checked })} /> à vontade</label>
+            </div>}
+          </div>;
+        })}
+        {!services.length && <p className="pn-muted small">Você ainda não cadastrou serviços.</p>}
+        {newSvc ? <NewServiceInline busy={busy} act={act} onDone={() => setNewSvc(false)} /> : <button type="button" className="pn-link-btn" onClick={() => setNewSvc(true)}>+ Cadastrar um serviço que não está na lista</button>}
       </fieldset>
-      <label className="pn-check"><input id="pl-unl" type="checkbox" checked={unlimited} onChange={(e) => setUnlimited(e.target.checked)} /> Ilimitado</label>
-      <div className="pn-pair">
-        {!unlimited && <label>Usos por mês<input id="pl-qty" name="quantity" type="number" min={1} max={100} defaultValue={plan?.quantity ?? 4} required /></label>}
-        <label>Desconto no resto (%)<input id="pl-disc" name="discount" type="number" min={0} max={100} defaultValue={plan?.discountPct ?? 10} /></label>
+
+      <fieldset className="pn-fieldset"><legend>Benefícios extras (escreva o que quiser)</legend>
+        {perks.map((t, i) => <div key={i} className="pn-perk">
+          <input aria-label={`Benefício ${i + 1}`} maxLength={120} value={t} onChange={(e) => setPerks((ps) => ps.map((x, j) => j === i ? e.target.value : x))} placeholder="Escreva um benefício" />
+          {perks.length > 1 && <button type="button" className="pn-icon-btn sm" aria-label="Tirar benefício" onClick={() => setPerks((ps) => ps.filter((_, j) => j !== i))}><Icon name="x" /></button>}
+        </div>)}
+        {perks.length < 10 && <button type="button" className="pn-link-btn" onClick={() => setPerks((ps) => [...ps, ""])}>+ Outro benefício</button>}
+      </fieldset>
+
+      <label>Desconto nos serviços fora do plano (%)<input id="pl-disc" type="number" min={0} max={100} value={discount} onChange={(e) => setDiscount(e.target.value)} /></label>
+
+      <div className="pn-plan-preview"><small>Assim o cliente vê o plano</small>
+        <article className="pn-card pn-plan">
+          <div className="pn-plan-top"><b>{preview.name}</b></div>
+          <strong>{money(preview.priceCents)}<small>/mês</small></strong>
+          {description && <p className="pn-muted small">{description}</p>}
+          <PlanIncludes plan={preview} services={data.services} />
+          {!chosen.length && !cleanPerks.length && <p className="pn-muted small">Escolha os serviços ou escreva os benefícios.</p>}
+        </article>
       </div>
-      <button className="cta" disabled={busy}>{plan ? "Salvar plano" : "Criar plano"}</button>
+
+      <button className="cta" disabled={busy || (!chosen.length && !cleanPerks.length)}>{plan ? "Salvar plano" : "Criar plano"}</button>
       {plan && <button type="button" className="mini danger" disabled={busy} onClick={async () => { if (await act({ action: "remover_plano", planId: plan.id }, "Plano tirado do cardápio. Quem assina continua até cancelar.")) onClose(); }}>Tirar o plano do cardápio</button>}
     </form>
   </Drawer>;
+}
+
+/** Serviço novo cadastrado sem sair do formulário do plano. */
+function NewServiceInline({ busy, act, onDone }: { busy: boolean; act: Act; onDone: () => void }) {
+  const [n, setN] = useState(""); const [pr, setPr] = useState(""); const [min, setMin] = useState("30");
+  const save = async () => {
+    const c = toCents(pr);
+    if (!n.trim() || c === null || Number.isNaN(c)) return;
+    if (await act({ action: "novo_servico", name: n.trim(), priceCents: c, durationMin: Math.max(5, Number(min) || 30) }, `Serviço “${n.trim()}” cadastrado. Marque ele no plano.`)) onDone();
+  };
+  return <div className="pn-inline-svc">
+    <input aria-label="Nome do serviço" maxLength={80} value={n} onChange={(e) => setN(e.target.value)} placeholder="Nome do serviço" />
+    <div className="pn-money"><span>R$</span><input aria-label="Preço do serviço" inputMode="decimal" value={pr} onChange={(e) => setPr(e.target.value)} placeholder="0,00" /></div>
+    <input aria-label="Duração em minutos" type="number" min={5} max={480} value={min} onChange={(e) => setMin(e.target.value)} />
+    <button type="button" className="mini" disabled={busy} onClick={save}>Cadastrar</button>
+    <button type="button" className="pn-link-btn" onClick={onDone}>Cancelar</button>
+  </div>;
 }
 
 // ---------------------------------------------------------------------------
@@ -1422,7 +1512,10 @@ function ClientApp(props: Props) {
         </section> : <section className="pn-card glow cl-next"><small>Nenhum horário marcado</small><strong>Bora dar um trato?</strong><button type="button" className="cta" onClick={() => setTab("marcar")}>Marcar horário</button></section>}
         {sub && plan && <section className="pn-card glow cl-plan">
           <small>Seu plano</small><strong>{plan.name}</strong>
-          {plan.quantity !== null ? <><div className="pn-meter"><i style={{ width: `${Math.min(100, (used / plan.quantity) * 100)}%` }} /></div><span>Usou {used} de {plan.quantity} este mês</span></> : <span>Ilimitado · usou {used} este mês</span>}
+          {perService(plan) ? planItems(plan, data.services).map((x) => {
+            const u = planUsage(sub, data.appointments, x.id);
+            return <div key={x.id} className="cl-usage">{x.limit !== null && <div className="pn-meter"><i style={{ width: `${Math.min(100, (u / x.limit) * 100)}%` }} /></div>}<span>{x.name}: {x.limit === null ? `à vontade · usou ${u}` : `usou ${u} de ${x.limit}`}</span></div>;
+          }) : plan.quantity !== null ? <><div className="pn-meter"><i style={{ width: `${Math.min(100, (used / plan.quantity) * 100)}%` }} /></div><span>Usou {used} de {plan.quantity} este mês</span></> : <span>À vontade · usou {used} este mês</span>}
           <span className={"tag " + (subStatus(sub, now) === "atrasado" ? "cancelado" : "confirmado")}>{subStatus(sub, now) === "atrasado" ? `Pagamento atrasado desde ${shortDate(sub.renewsAt)}` : `Renova em ${shortDate(sub.renewsAt)}`}</span>
         </section>}
         <div className="cl-quick">
@@ -1456,10 +1549,7 @@ function ClientApp(props: Props) {
             <div className="pn-plan-top"><b>{p.name}</b>{mineNow && <span className="tag confirmado">Seu plano</span>}</div>
             <strong>{money(p.priceCents)}<small>/mês</small></strong>
             {p.description && <p className="pn-muted small">{p.description}</p>}
-            <ul>
-              <li><Icon name="check" /> {p.quantity === null ? "Ilimitado" : `${p.quantity} por mês`}: {p.serviceIds.map((id) => data.services.find((s) => s.id === id)?.name).filter(Boolean).join(", ")}</li>
-              {p.discountPct > 0 && <li><Icon name="check" /> {p.discountPct}% de desconto nos outros serviços</li>}
-            </ul>
+            <PlanIncludes plan={p} services={data.services} />
             {!sub && <button type="button" className="cta" disabled={busy} onClick={() => act({ action: "assinar_plano", planId: p.id }, `Pronto! Você assinou o ${p.name}. O pagamento é feito na barbearia.`)}>Assinar</button>}
           </article>;
         })}</div>
