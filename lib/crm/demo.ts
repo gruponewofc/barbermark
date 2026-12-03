@@ -41,6 +41,7 @@ export function buildDemo(now: Date, uuid: () => string, shopName: string): Demo
     barba: { id: uuid(), name: "Barba", durationMin: 30, priceCents: 3500 },
     combo: { id: uuid(), name: "Corte + barba", durationMin: 50, priceCents: 7500 },
     sobrancelha: { id: uuid(), name: "Sobrancelha", durationMin: 15, priceCents: 1500 },
+    risquinho: { id: uuid(), name: "Risquinho / desenho", durationMin: 10, priceCents: 1000 },
     pigmentacao: { id: uuid(), name: "Pigmentação", durationMin: 40, priceCents: 6000 },
     nevou: { id: uuid(), name: "Nevou (platinado)", durationMin: 120, priceCents: 18000 },
     selagem: { id: uuid(), name: "Selagem", durationMin: 60, priceCents: 9000 },

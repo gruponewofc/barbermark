@@ -45,7 +45,23 @@ export type Appointment = {
   professionalName: string;
   serviceId?: string;
   professionalId?: string;
+  durationMin?: number;
 };
+
+const ACTIVE = new Set<AppointmentStatus>(["agendado", "confirmado"]);
+const endOf = (a: Appointment) => Date.parse(a.startsAt) + (a.durationMin ?? 0) * MINUTE;
+/**
+ * Serviços marcados em sequência (ex.: corte às 10h e sobrancelha às 10h40, mesmo barbeiro)
+ * formam um atendimento só: o lembrete sai uma vez, no primeiro, citando todos.
+ */
+export function visitChain(a: Appointment, all: Appointment[]) {
+  const linked = (x: Appointment, y: Appointment) => x.id !== y.id && x.clientId === y.clientId && ACTIVE.has(x.status)
+    && x.professionalId === y.professionalId && x.durationMin != null && endOf(x) === Date.parse(y.startsAt);
+  if (all.some((b) => linked(b, a))) return null; // é continuação de outro
+  const chain = [a];
+  for (let next = all.find((b) => linked(chain[chain.length - 1], b)); next && chain.length < 6; next = all.find((b) => linked(chain[chain.length - 1], b))) chain.push(next);
+  return chain;
+}
 
 export type PlannedMessage = {
   kind: MessageKind;
@@ -176,6 +192,8 @@ export function planAutomations({ shop, settings, clients, appointments, sentKey
   if (settings.reminderEnabled) {
     for (const a of appointments) {
       if (a.status !== "agendado") continue;
+      const chain = visitChain(a, appointments);
+      if (!chain) continue;
       const until = Date.parse(a.startsAt) - now.getTime();
       if (until <= 0 || until > settings.reminderMinutes * MINUTE) continue;
       const client = byId.get(a.clientId);
@@ -188,7 +206,7 @@ export function planAutomations({ shop, settings, clients, appointments, sentKey
         dedupeKey: `lembrete:${a.id}`,
         body: render(settings.reminderTemplate, {
           nome: firstName(client.name), barbearia: shop.name, horario: `${local.hour.toString().padStart(2, "0")}:${local.minute}`,
-          servico: a.serviceName, profissional: a.professionalName,
+          servico: chain.map((x) => x.serviceName).join(" + "), profissional: a.professionalName,
         }),
       });
     }

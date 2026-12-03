@@ -10,6 +10,9 @@ import {
 import { createCharge, type ProviderName } from "../../../lib/payments";
 import { parseHours, slotProblem, type Block } from "../../../lib/crm/schedule";
 import { sql } from "drizzle-orm";
+import { crmMessages, whatsappConnections } from "../../../db/schema";
+import { dispatchPending, getConnection, publicConnection, refreshStatus } from "../../../lib/whatsapp/service";
+import { disconnect as zapiDisconnect, sendText as zapiSendText, setReceivedWebhook } from "../../../lib/whatsapp/zapi";
 import { addMonth, can, coverage, scope, subStatus, type Role, type Viewer } from "../../../lib/crm/access";
 import { TRIGGERS, type RuleTrigger } from "../../../lib/crm/engine";
 import {
@@ -60,6 +63,9 @@ const actions = z.discriminatedUnion("action", [
   z.object({ action: z.literal("salvar_cobranca"), billingEnabled: z.boolean(), billingDaysBefore: z.number().int().min(0).max(15) }),
   z.object({ action: z.enum(["simular_pagamento", "cancelar_cobranca"]), chargeId: id }),
   z.object({ action: z.literal("gerar_cobranca"), subscriptionId: id }),
+  z.object({ action: z.literal("whatsapp_salvar"), instanceId: text(120), token: text(200), clientToken: text(200) }),
+  z.object({ action: z.enum(["whatsapp_status", "whatsapp_desconectar", "whatsapp_reenviar"]) }),
+  z.object({ action: z.literal("whatsapp_teste"), phone }),
   z.object({ action: z.literal("criar_barbearia"), name: text(80) }),
   z.object({ action: z.literal("dados_exemplo") }),
   z.object({ action: z.literal("reiniciar_exemplo") }),
@@ -83,6 +89,8 @@ const actions = z.discriminatedUnion("action", [
   z.object({
     action: z.literal("novo_agendamento"), clientId: id, serviceId: id, professionalId: id, startsAt: z.string().datetime(),
     priceCents: money.nullable().optional(), referencePhoto: file.optional(),
+    // Serviços a mais no mesmo atendimento (ex.: sobrancelha + risquinho), em sequência.
+    extraServiceIds: z.array(id).max(5).optional(),
   }),
   z.object({
     action: z.literal("status_agendamento"), appointmentId: id, status: z.enum(["agendado", "confirmado", "concluido", "cancelado", "faltou"]),
@@ -127,7 +135,9 @@ async function state(user: string, email: string | null, como?: unknown, comoId?
   // Cada abertura do painel também roda o CRM, para nada ficar parado
   // enquanto não houver um agendador externo chamando /api/crm/run.
   await runAutomations(db, access.shop);
-  return { ...scope(await loadDashboard(db, access.shop), previewAs(access.viewer, como, comoId)), realRole: access.viewer.role };
+  const viewer = previewAs(access.viewer, como, comoId);
+  const whatsapp = viewer.role === "dono" || viewer.role === "recepcao" ? publicConnection(await getConnection(db, access.shop.id)) : null;
+  return { ...scope(await loadDashboard(db, access.shop), viewer), realRole: access.viewer.role, whatsapp };
 }
 
 function failure(error: unknown) {
@@ -267,12 +277,23 @@ export async function POST(req: Request) {
         if (service.removedAt) throw new UserError(`${service.name} não é mais oferecido.`);
         const startsAt = new Date(input.startsAt);
         if (viewer.role === "cliente" && startsAt.getTime() < Date.now() + 15 * 60_000) throw new UserError("Escolha um horário a partir de agora.");
-        await checkSlot(professional, startsAt.getTime(), service.durationMin);
-        await db.insert(appointments).values({
-          id: uuid(), shopId: shop.id, clientId: client.id, serviceId: service.id, professionalId: professional.id,
-          startsAt: startsAt.toISOString(), status: "agendado", priceCents: viewer.role === "cliente" ? null : input.priceCents ?? null,
-          referencePhoto: input.referencePhoto ? JSON.stringify(input.referencePhoto) : null, createdAt: nowIso,
-        });
+        const extraIds = [...new Set(input.extraServiceIds ?? [])].filter((x) => x !== service.id);
+        const extras = extraIds.length ? await db.select().from(services).where(and(eq(services.shopId, shop.id), inArray(services.id, extraIds))) : [];
+        if (extras.length !== extraIds.length || extras.some((x) => x.removedAt)) throw new UserError("Um dos serviços escolhidos não é mais oferecido.");
+        const chain = [service, ...extraIds.map((x) => extras.find((e) => e.id === x)!)];
+        // Confere o tempo total de uma vez: o barbeiro precisa estar livre do começo ao fim.
+        const total = chain.reduce((sum, x) => sum + x.durationMin, 0);
+        await checkSlot(professional, startsAt.getTime(), total);
+        let at = startsAt.getTime();
+        await db.insert(appointments).values(chain.map((x, i) => {
+          const row = {
+            id: uuid(), shopId: shop.id, clientId: client.id, serviceId: x.id, professionalId: professional.id,
+            startsAt: new Date(at).toISOString(), status: "agendado", priceCents: viewer.role === "cliente" || i > 0 ? null : input.priceCents ?? null,
+            referencePhoto: input.referencePhoto && i === 0 ? JSON.stringify(input.referencePhoto) : null, createdAt: nowIso,
+          };
+          at += x.durationMin * 60_000;
+          return row;
+        }));
         break;
       }
       case "remover_profissional": {
@@ -501,6 +522,46 @@ export async function POST(req: Request) {
         if (!c || c.status !== "pendente") throw new UserError("Cobrança não está pendente.");
         if (c.provider !== "simulado") throw new UserError("Essa cobrança é de verdade: ela é baixada quando o gateway confirmar o pagamento.");
         await markPaid(c);
+        break;
+      }
+      case "whatsapp_salvar": {
+        const current = await getConnection(db, shop.id);
+        const webhookSecret = current?.webhookSecret ?? (uuid() + uuid()).replace(/-/g, "");
+        const values = { instanceId: input.instanceId, token: input.token, clientToken: input.clientToken, status: "aguardando", lastError: null, updatedAt: nowIso };
+        if (current) await db.update(whatsappConnections).set(values).where(eq(whatsappConnections.shopId, shop.id));
+        else await db.insert(whatsappConnections).values({ shopId: shop.id, provider: "zapi", webhookSecret, ...values });
+        // Diz à Z-API para onde mandar as mensagens que chegarem.
+        try {
+          await setReceivedWebhook({ instanceId: input.instanceId, token: input.token, clientToken: input.clientToken }, `${new URL(req.url).origin}/api/whatsapp/webhook?s=${webhookSecret}`);
+        } catch (e) {
+          throw new UserError(`Os dados foram salvos, mas não deu para ativar: ${e instanceof Error ? e.message : "erro"} Confira o ID da instância e os tokens.`);
+        }
+        await refreshStatus(db, shop.id);
+        break;
+      }
+      case "whatsapp_status":
+        await refreshStatus(db, shop.id);
+        break;
+      case "whatsapp_reenviar":
+        await db.update(crmMessages).set({ status: "pendente", deliveryError: null }).where(and(eq(crmMessages.shopId, shop.id), eq(crmMessages.status, "erro")));
+        await dispatchPending(db, shop.id);
+        break;
+      case "whatsapp_desconectar": {
+        const conn = await getConnection(db, shop.id);
+        if (conn) {
+          try { await zapiDisconnect({ instanceId: conn.instanceId, token: conn.token, clientToken: conn.clientToken }); } catch { /* já estava desconectado */ }
+          await db.update(whatsappConnections).set({ status: "desconectado", updatedAt: nowIso }).where(eq(whatsappConnections.shopId, shop.id));
+        }
+        break;
+      }
+      case "whatsapp_teste": {
+        const conn = await getConnection(db, shop.id);
+        if (conn?.status !== "conectado") throw new UserError("Conecte o WhatsApp antes de testar.");
+        try {
+          await zapiSendText({ instanceId: conn.instanceId, token: conn.token, clientToken: conn.clientToken }, input.phone, `✅ Teste do Barbermark: o WhatsApp da ${shop.name} está conectado.`);
+        } catch (e) {
+          throw new UserError(e instanceof Error ? e.message : "Não foi possível enviar o teste.");
+        }
         break;
       }
       case "cancelar_cobranca":

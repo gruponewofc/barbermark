@@ -111,3 +111,23 @@ test("campanha: segmento de inativos, só quem autorizou e sem repetir", () => {
   assert.equal(out[0].body, "Oi, Caio! Promoção na Barbearia Teste.");
   assert.equal(planCampaign(campaign, { shop, clients, appointments, sentKeys: new Set(["campanha:k1:c1"]), now }).length, 0);
 });
+
+test("serviços em sequência viram um lembrete só, citando todos", async () => {
+  const { planAutomations, DEFAULT_TEMPLATES } = await import("../lib/crm/engine.ts");
+  const now = new Date("2026-12-03T12:00:00Z");
+  const base = { clientId: "c1", status: "agendado" as const, professionalName: "Caio", professionalId: "p1" };
+  const appointments = [
+    { ...base, id: "a1", startsAt: "2026-12-03T12:30:00Z", serviceName: "Sobrancelha", durationMin: 15 },
+    { ...base, id: "a2", startsAt: "2026-12-03T12:45:00Z", serviceName: "Risquinho", durationMin: 10 },
+  ];
+  const out = planAutomations({
+    shop: { id: "s", name: "Barbearia", timezone: "America/Sao_Paulo" },
+    settings: { reminderEnabled: true, reminderMinutes: 60, reminderTemplate: DEFAULT_TEMPLATES.reminder, returnEnabled: false, birthdayEnabled: false } as never,
+    clients: [{ id: "c1", name: "João Silva", phone: "11999990000", consent: true } as never],
+    appointments, sentKeys: new Set(), now,
+  });
+  const reminders = out.filter((m) => m.kind === "lembrete");
+  assert.equal(reminders.length, 1);
+  assert.equal(reminders[0].appointmentId, "a1");
+  assert.match(reminders[0].body, /Sobrancelha \+ Risquinho/);
+});

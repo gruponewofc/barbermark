@@ -36,8 +36,11 @@ type Appointment = {
 type Message = {
   id: string; clientId: string; kind: string; body: string; channel: string; sentAt: string;
   reply: string | null; replyText: string | null; repliedAt: string | null; appointmentId: string | null; campaignId: string | null;
-  attachment?: string | null; ruleId?: string | null;
+  attachment?: string | null; ruleId?: string | null; status?: string; deliveryError?: string | null;
 };
+type WaConnection = { provider: string; instanceId: string; status: string; phone: string | null; lastError: string | null; connectedAt: string | null } | null;
+/** Tique do WhatsApp: relógio enquanto está na fila, alerta se falhou. */
+const tick = (m: Message) => m.status === "pendente" ? " 🕓" : m.status === "erro" ? " ⚠️" : " ✓✓";
 type Attachment =
   | { type: "image" | "video" | "audio" | "document"; url: string; name: string; size: number; mime: string; duration?: number }
   | { type: "location"; label: string; lat?: number; lng?: number };
@@ -58,14 +61,15 @@ type Dashboard = {
   appointments: Appointment[]; messages: Message[]; campaigns: Campaign[];
   plans: Plan[]; subscriptions: Sub[]; rules: RuleRow[]; members: Member[];
   blocks: Block[]; waitlist: Wait[]; products: Product[]; stockMoves: Move[]; charges: Charge[];
-  viewer: Viewer; realRole: Role;
+  viewer: Viewer; realRole: Role; whatsapp?: WaConnection;
 };
 type Act = (payload: Record<string, unknown>, success?: string) => Promise<Dashboard | false>;
-type View = "inicio" | "agenda" | "conversas" | "clientes" | "campanhas" | "automacoes" | "planos" | "produtos" | "financeiro" | "cadastros";
+type View = "inicio" | "agenda" | "conversas" | "clientes" | "campanhas" | "automacoes" | "planos" | "produtos" | "financeiro" | "cadastros" | "whatsapp";
 
 const VIEWS: { id: View; label: string; short: string; icon: IconName; roles: Role[] }[] = [
   { id: "inicio", label: "Início", short: "Início", icon: "home", roles: ["dono", "recepcao", "barbeiro"] },
   { id: "agenda", label: "Agenda", short: "Agenda", icon: "calendar", roles: ["dono", "recepcao", "barbeiro"] },
+  { id: "whatsapp", label: "Conectar WhatsApp", short: "WhatsApp", icon: "phone", roles: ["dono"] },
   { id: "conversas", label: "Conversas", short: "Conversas", icon: "chat", roles: ["dono", "recepcao"] },
   { id: "clientes", label: "Clientes", short: "Clientes", icon: "users", roles: ["dono", "recepcao"] },
   { id: "campanhas", label: "Campanhas", short: "Promoções", icon: "megaphone", roles: ["dono", "recepcao"] },
@@ -237,14 +241,14 @@ export default function Painel() {
     <div className={"pn-app" + (viewAs ? " with-viewas" : "")}>
       <aside className="pn-side">
         <Link href="/" className="pn-logo"><img src="/logo-green.png" alt="Barbermark" width={138} /></Link>
-        <div className="pn-shop"><span className="avatar">{initials(me?.name ?? data.shop.name)}</span><div><b>{me ? me.name : data.shop.name}</b><small><i className="live-dot" /> {role === "dono" ? "WhatsApp: modo de teste" : `Área: ${ROLE_LABEL[role]}`}</small></div></div>
+        <div className="pn-shop"><span className="avatar">{initials(me?.name ?? data.shop.name)}</span><div><b>{me ? me.name : data.shop.name}</b><small><i className="live-dot" /> {role === "dono" ? (data.whatsapp?.status === "conectado" ? (data.whatsapp.provider === "simulado" ? "WhatsApp (simulação)" : "WhatsApp conectado") : "WhatsApp: modo de teste") : `Área: ${ROLE_LABEL[role]}`}</small></div></div>
         <nav aria-label="Seções do painel">
           {views.map((v) => <button key={v.id} type="button" className={shown === v.id ? "on" : ""} aria-current={shown === v.id ? "page" : undefined} onClick={() => setView(v.id)}>
             <Icon name={v.icon} size={18} /><span className="long">{v.label}</span><span className="short">{v.short}</span>{v.id === "conversas" && replies > 0 && <em>{replies}</em>}
           </button>)}
         </nav>
         {role !== "barbeiro" && <button type="button" className="pn-run" disabled={busy} onClick={() => act({ action: "rodar_crm" }, "CRM verificado.")}><Icon name="bolt" /> Rodar CRM agora</button>}
-        <p className="pn-sim">Modo de teste: as mensagens aparecem aqui como se fossem pelo WhatsApp.</p>
+        <p className="pn-sim">{data.whatsapp?.status === "conectado" && data.whatsapp.provider !== "simulado" ? "As mensagens saem pelo WhatsApp da barbearia e as respostas chegam em Conversas." : "Modo de teste: as mensagens aparecem aqui como se fossem pelo WhatsApp. Conecte o número em “Conectar WhatsApp”."}</p>
       </aside>
       <main className={"pn-main" + (shown === "conversas" ? " fixed" : "")} key={shown + role}>
         {role === "dono" && data.clients.length === 0 && <Empty busy={busy} act={act} />}
@@ -258,6 +262,7 @@ export default function Painel() {
         {shown === "produtos" && <Produtos {...props} />}
         {shown === "financeiro" && <Financeiro {...props} />}
         {shown === "cadastros" && <Cadastros {...props} />}
+        {shown === "whatsapp" && <WhatsApp {...props} />}
       </main>
     </div>
     <Toast toast={toast} />
@@ -684,8 +689,9 @@ function Conversas({ data, now, act, busy, say, chatWith, setChatWith }: Props &
             {thread?.messages.map((m) => <div key={m.id} className="pn-msgs">
               {m.kind === "cliente"
                 ? <p className={"msg cliente" + (m.attachment ? " media" : "")}><AttachmentView a={parseAttachment(m.attachment)} />{m.body}<time>{hhmm(m.sentAt)}</time></p>
-                : <p className={"msg crm" + (m.attachment ? " media" : "")}>{m.kind !== "manual" && <span className="pn-msg-tag">{m.kind === "automacao" ? data.rules.find((r) => r.id === m.ruleId)?.name ?? "Automação" : KIND_LABEL[m.kind]}</span>}<AttachmentView a={parseAttachment(m.attachment)} />{m.body}<time>{when(m.sentAt, now)}{dayKey(m.sentAt) !== dayKey(now) ? ` ${hhmm(m.sentAt)}` : ""} ✓✓</time></p>}
-              {m.reply && <p className="msg cliente">{m.replyText || REPLY_DEFAULT[m.reply]}<time>{m.repliedAt ? hhmm(m.repliedAt) : ""}</time></p>}
+                : <p className={"msg crm" + (m.attachment ? " media" : "")}>{m.kind !== "manual" && <span className="pn-msg-tag">{m.kind === "automacao" ? data.rules.find((r) => r.id === m.ruleId)?.name ?? "Automação" : KIND_LABEL[m.kind]}</span>}<AttachmentView a={parseAttachment(m.attachment)} />{m.body}<time>{when(m.sentAt, now)}{dayKey(m.sentAt) !== dayKey(now) ? ` ${hhmm(m.sentAt)}` : ""}{tick(m)}</time></p>}
+              {m.status === "erro" && <small className="pn-wa-err">Não foi enviada: {m.deliveryError ?? "erro no WhatsApp"}</small>}
+              {m.reply && m.replyText !== "whatsapp" && <p className="msg cliente">{m.replyText || REPLY_DEFAULT[m.reply]}<time>{m.repliedAt ? hhmm(m.repliedAt) : ""}</time></p>}
               {m.reply === "confirmar" && m.appointmentId && <p className="msg agenda"><Icon name="calendar" /> Horário confirmado na agenda</p>}
               {m.reply === "cancelar" && m.appointmentId && <p className="msg agenda off"><Icon name="x" /> Horário cancelado e liberado na agenda</p>}
               {m.reply === "parar" && <p className="msg agenda off"><Icon name="x" /> Cliente não recebe mais mensagens automáticas</p>}
@@ -1470,30 +1476,38 @@ function ClientApp(props: Props) {
 function ClientBooking({ data, now, busy, act, say, me, onDone }: Props & { me: Client; onDone: () => void }) {
   const services = current(data.services);
   const pros = current(data.professionals);
-  const [serviceId, setServiceId] = useState<string | null>(null);
+  // Pode escolher mais de um: ex. sobrancelha + risquinho. Ficam em sequência, na ordem em que foram tocados.
+  const [picked, setPicked] = useState<string[]>([]);
   const [proId, setProId] = useState<string>("qualquer");
   const [day, setDay] = useState(dayKey(now));
   const [slot, setSlot] = useState<{ time: string; proId: string } | null>(null);
   const [photo, setPhoto] = useState<File | null>(null);
   const [sending, setSending] = useState(false);
-  const service = services.find((s) => s.id === serviceId);
+  const chosen = picked.map((id) => services.find((s) => s.id === id)).filter((s): s is Service => !!s);
+  const service = chosen[0];
+  const totalMin = chosen.reduce((sum, s) => sum + s.durationMin, 0);
+  const priceOf = (s: Service) => {
+    const c = coverage(me.id, s.id, data.subscriptions, data.plans, data.appointments, now);
+    return c?.covered ? 0 : c?.discountPct ? Math.round(s.priceCents * (100 - c.discountPct) / 100) : s.priceCents;
+  };
+  const totalCents = chosen.reduce((sum, s) => sum + priceOf(s), 0);
+  const toggle = (id: string) => { setPicked((p) => p.includes(id) ? p.filter((x) => x !== id) : [...p, id]); setSlot(null); };
   const days = Array.from({ length: 7 }, (_, i) => shiftDay(dayKey(now), i));
   // Horários livres do barbeiro escolhido (ou de qualquer um, pegando o primeiro livre).
   const seen = new Map<string, string>();
   if (service) {
     for (const p of proId === "qualquer" ? pros : pros.filter((x) => x.id === proId)) {
-      for (const t of openSlots(day, service.durationMin, p.id, parseHours(p.workHours), data.blocks ?? [], data.appointments, now)) if (!seen.has(t)) seen.set(t, p.id);
+      for (const t of openSlots(day, totalMin, p.id, parseHours(p.workHours), data.blocks ?? [], data.appointments, now)) if (!seen.has(t)) seen.set(t, p.id);
     }
   }
   const slots = [...seen.entries()].sort().map(([time, pid]) => ({ time, proId: pid }));
-  const cov = service ? coverage(me.id, service.id, data.subscriptions, data.plans, data.appointments, now) : null;
   async function confirm() {
     if (!service || !slot) return;
     setSending(true);
     try {
       let referencePhoto: Record<string, unknown> | undefined;
       if (photo) { const up = await upload(photo); referencePhoto = { type: "image", ...up }; }
-      const ok = await act({ action: "novo_agendamento", clientId: me.id, serviceId: service.id, professionalId: slot.proId, startsAt: new Date(`${day}T${slot.time}:00${OFFSET}`).toISOString(), referencePhoto },
+      const ok = await act({ action: "novo_agendamento", clientId: me.id, serviceId: service.id, extraServiceIds: chosen.slice(1).map((s) => s.id), professionalId: slot.proId, startsAt: new Date(`${day}T${slot.time}:00${OFFSET}`).toISOString(), referencePhoto },
         `Horário marcado: ${longDay(day)}, ${slot.time}.`);
       if (ok) onDone();
     } catch (e) {
@@ -1504,13 +1518,16 @@ function ClientBooking({ data, now, busy, act, say, me, onDone }: Props & { me: 
   }
   return <>
     <h1>Marcar horário</h1>
-    <h2 className="cl-sub">1. Serviço</h2>
+    <h2 className="cl-sub">1. Serviços <small>pode escolher mais de um</small></h2>
     <div className="cl-options">{services.map((s) => {
       const c = coverage(me.id, s.id, data.subscriptions, data.plans, data.appointments, now);
-      return <button key={s.id} type="button" className={"cl-option" + (serviceId === s.id ? " on" : "")} onClick={() => { setServiceId(s.id); setSlot(null); }}>
-        <b>{s.name}</b><small>{s.durationMin} min · {c?.covered ? "no seu plano" : priceLabel(c?.discountPct ? Math.round(s.priceCents * (100 - c.discountPct) / 100) : s.priceCents)}</small>
+      const on = picked.includes(s.id);
+      return <button key={s.id} type="button" aria-pressed={on} className={"cl-option" + (on ? " on" : "")} onClick={() => toggle(s.id)}>
+        {on && <span className="cl-check"><Icon name="check" size={12} /></span>}
+        <b>{s.name}</b><small>{s.durationMin} min · {c?.covered ? "no seu plano" : priceLabel(priceOf(s))}</small>
       </button>;
     })}</div>
+    {chosen.length > 1 && <p className="cl-total"><b>{chosen.map((s) => s.name).join(" + ")}</b> · {totalMin} min · {totalCents ? priceLabel(totalCents) : "no seu plano"}</p>}
     {service && <>
       <h2 className="cl-sub">2. Barbeiro</h2>
       <div className="cl-options row">
@@ -1530,7 +1547,7 @@ function ClientBooking({ data, now, busy, act, say, me, onDone }: Props & { me: 
         <input type="file" accept="image/*" onChange={(e) => setPhoto(e.target.files?.[0] ?? null)} />
         <Icon name="camera" size={20} /> {photo ? photo.name : "Anexar foto do corte ou do risquinho"}
       </label>
-      <p><b>{service.name}</b> com {pros.find((p) => p.id === slot.proId)?.name} · {longDay(day)}, {slot.time}{cov?.covered ? " · no seu plano" : ""}</p>
+      <p><b>{chosen.map((s) => s.name).join(" + ")}</b> com {pros.find((p) => p.id === slot.proId)?.name} · {longDay(day)}, {slot.time} · {totalMin} min · {totalCents ? priceLabel(totalCents) : "no seu plano"}</p>
       <button type="button" className="cta" disabled={busy || sending} onClick={confirm}>{sending ? "Marcando…" : "Confirmar horário"}</button>
     </section>}
   </>;
@@ -1546,9 +1563,9 @@ function ClientChat({ data, now, busy, act, say, me }: Props & { me: Client }) {
     <div className="pn-chat-body" ref={body}>
       {msgs.map((m) => <div key={m.id} className="pn-msgs">
         {m.kind === "cliente"
-          ? <p className={"msg crm" + (m.attachment ? " media" : "")}><AttachmentView a={parseAttachment(m.attachment)} />{m.body}<time>{when(m.sentAt, now)} ✓✓</time></p>
+          ? <p className={"msg crm" + (m.attachment ? " media" : "")}><AttachmentView a={parseAttachment(m.attachment)} />{m.body}<time>{when(m.sentAt, now)}{tick(m)}</time></p>
           : <p className={"msg cliente" + (m.attachment ? " media" : "")}><AttachmentView a={parseAttachment(m.attachment)} />{m.body}<time>{when(m.sentAt, now)}</time></p>}
-        {m.reply && <p className="msg crm">{m.replyText || REPLY_DEFAULT[m.reply]}<time>{m.repliedAt ? hhmm(m.repliedAt) : ""}</time></p>}
+        {m.reply && m.replyText !== "whatsapp" && <p className="msg crm">{m.replyText || REPLY_DEFAULT[m.reply]}<time>{m.repliedAt ? hhmm(m.repliedAt) : ""}</time></p>}
       </div>)}
       {!msgs.length && <p className="pn-muted center">Mande uma mensagem para a barbearia.</p>}
     </div>
@@ -1974,4 +1991,120 @@ function Alerts({ data, now, setView }: { data: Dashboard; now: number; setView:
   if (low.length) items.push({ icon: "box", text: `Estoque baixo: ${low.map((p) => p.name).join(", ")}`, view: "produtos", tone: "warn" });
   if (!items.length || data.viewer.role === "barbeiro") return null;
   return <div className="pn-alerts">{items.map((i) => <button key={i.text} type="button" className={"pn-alert-chip " + i.tone} onClick={() => setView(i.view)}><Icon name={i.icon} /> {i.text} <Icon name="right" /></button>)}</div>;
+}
+
+// ---------------------------------------------------------------------------
+// Conectar o WhatsApp da barbearia (Z-API): dados da instância → QR code → conectado.
+type QrState = { qr?: string; needsPasskey?: boolean; error?: string; tries: number; loading: boolean };
+
+function WhatsApp({ data, busy, act, say }: Props) {
+  const wa = data.whatsapp ?? null;
+  const [editing, setEditing] = useState(!wa);
+  const [qr, setQr] = useState<QrState>({ tries: 0, loading: false });
+  const [code, setCode] = useState("");
+  const pending = data.messages.filter((m) => m.status === "pendente").length;
+  const failed = data.messages.filter((m) => m.status === "erro").length;
+  const connected = wa?.status === "conectado";
+
+  const fetchQr = useCallback(async () => {
+    setQr((q) => ({ ...q, loading: true }));
+    try {
+      const res = await fetch("/api/whatsapp/conexao", { cache: "no-store" });
+      const body = await res.json().catch(() => ({})) as { connection?: WaConnection; qr?: string; needsPasskey?: boolean; error?: string };
+      if (body.connection?.status === "conectado") { setQr({ tries: 0, loading: false }); await act({ action: "whatsapp_status" }, body.connection.provider === "simulado" ? "Conexão simulada concluída." : "WhatsApp conectado! As mensagens já saem pelo seu número."); return; }
+      setQr((q) => ({ qr: body.qr, needsPasskey: body.needsPasskey, error: body.error, tries: q.tries + 1, loading: false }));
+    } catch {
+      setQr((q) => ({ ...q, error: "Sem resposta do servidor.", tries: q.tries + 1, loading: false }));
+    }
+  }, [act]);
+
+  // O QR vale 20 segundos: busca um novo a cada 15s, até 3 vezes (recomendação da Z-API).
+  const waiting = !!wa && !connected && !editing;
+  useEffect(() => {
+    if (!waiting || qr.tries >= 3) return;
+    const t = setTimeout(fetchQr, qr.tries === 0 && !qr.loading ? 0 : 15_000);
+    return () => clearTimeout(t);
+  }, [waiting, qr.tries, qr.loading, fetchQr]);
+
+  const askCode = async (phone: string) => {
+    const res = await fetch("/api/whatsapp/conexao", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ phone }) });
+    const body = await res.json().catch(() => ({})) as { code?: string; error?: string };
+    if (body.code) setCode(body.code); else say(body.error ?? "Não foi possível gerar o código.", true);
+  };
+
+  return <>
+    <Head eyebrow="WhatsApp da barbearia" title={connected ? <>Seu WhatsApp está <span className="hl">conectado</span>.</> : <>Conecte o <span className="hl">WhatsApp</span> da barbearia.</>}>
+      {wa && <span className={"tag " + (connected ? "confirmado" : wa.status === "desconectado" ? "cancelado" : "agendado")}>{connected ? "Conectado" : wa.status === "desconectado" ? "Desconectado" : "Aguardando leitura do QR"}</span>}
+    </Head>
+
+    <div className="pn-grid2">
+      <section className="pn-card glow">
+        {connected ? <>
+          <h2><Icon name="check" size={18} /> Tudo certo</h2>
+          {wa?.provider === "simulado" && <p className="pn-wa-demo">Link de teste: a conexão é uma simulação e nenhuma mensagem sai de verdade. No sistema no ar, aqui aparece o número real da barbearia.</p>}
+          <p className="pn-sub">Lembretes, campanhas, cobranças e mensagens do chat saem pelo número {wa?.phone ? <b>{wa.phone}</b> : "conectado"}. Quando o cliente responde, a conversa aparece em <b>Conversas</b>.</p>
+          <div className="pn-wa-stats">
+            <div><b>{pending}</b><small>na fila</small></div>
+            <div><b>{failed}</b><small>com erro</small></div>
+            <div><b>{wa?.connectedAt ? new Date(wa.connectedAt).toLocaleDateString("pt-BR") : "—"}</b><small>conectado em</small></div>
+          </div>
+          {failed > 0 && <button type="button" className="mini" disabled={busy} onClick={() => act({ action: "whatsapp_reenviar" }, "Reenviando as mensagens com erro.")}>Tentar enviar de novo ({failed})</button>}
+          <form className="pn-form pn-wa-test" onSubmit={(e) => { e.preventDefault(); act({ action: "whatsapp_teste", phone: field(e, "phone") }, "Mensagem de teste enviada. Confira no celular."); }}>
+            <label>Mandar uma mensagem de teste para<input name="phone" required inputMode="tel" placeholder="(11) 98888-7777" /></label>
+            <button className="cta" disabled={busy}><Icon name="send" /> Enviar teste</button>
+          </form>
+          <button type="button" className="pn-link-btn danger" disabled={busy} onClick={() => { if (confirm("Desconectar o WhatsApp? As mensagens voltam para o modo de teste até você conectar de novo.")) act({ action: "whatsapp_desconectar" }, "WhatsApp desconectado."); }}>Desconectar este número</button>
+        </> : waiting ? <>
+          <h2><Icon name="qr" size={18} /> Leia o QR code com o celular da barbearia</h2>
+          <ol className="pn-steps">
+            <li>Abra o <b>WhatsApp</b> (ou WhatsApp Business) no celular da barbearia.</li>
+            <li>Toque em <b>⋮ Mais opções</b> ou <b>Configurações</b> → <b>Aparelhos conectados</b>.</li>
+            <li>Toque em <b>Conectar um aparelho</b> e aponte para o código.</li>
+          </ol>
+          {wa?.provider === "simulado" && <p className="pn-wa-demo">Link de teste: este QR é só demonstração. Em alguns segundos a tela simula a leitura e mostra como fica conectado.</p>}
+          <div className="pn-qr">
+            {qr.qr ? <img src={qr.qr.startsWith("data:") ? qr.qr : `data:image/png;base64,${qr.qr}`} alt="QR code para conectar o WhatsApp" width={240} height={240} />
+              : <span>{qr.loading ? "Gerando QR code…" : qr.error ?? "Gerando QR code…"}</span>}
+          </div>
+          {qr.tries >= 3 ? <button type="button" className="cta" onClick={() => setQr({ tries: 0, loading: false })}>Gerar novo QR code</button>
+            : <p className="pn-sub small">O código muda a cada 15 segundos. Assim que você ler, esta tela muda sozinha.</p>}
+          {(qr.needsPasskey || qr.tries >= 1) && <details className="pn-wa-code" open={qr.needsPasskey}>
+            <summary>Seu celular não lê o QR? Conecte com código</summary>
+            {code ? <p className="pn-code">{code}</p> : <form className="pn-form" onSubmit={(e) => { e.preventDefault(); askCode(field(e, "phone")); }}>
+              <label>Número do WhatsApp da barbearia<input name="phone" required inputMode="tel" placeholder="(11) 98888-7777" /></label>
+              <button className="mini">Gerar código</button>
+            </form>}
+            <small>No celular: Aparelhos conectados → Conectar um aparelho → <b>Conectar com número de telefone</b> e digite o código.</small>
+          </details>}
+          <button type="button" className="pn-link-btn" onClick={() => setEditing(true)}>Trocar os dados da Z-API</button>
+        </> : <>
+          <h2><Icon name="lock" size={18} /> Dados da sua instância Z-API</h2>
+          <p className="pn-sub">Na Z-API, abra sua instância e copie os 3 dados abaixo. Eles ficam guardados só no servidor e não aparecem de novo nesta tela.</p>
+          <form className="pn-form" onSubmit={async (e) => {
+            e.preventDefault();
+            const ok = await act({ action: "whatsapp_salvar", instanceId: field(e, "instanceId"), token: field(e, "token"), clientToken: field(e, "clientToken") }, "Dados salvos. Agora leia o QR code.");
+            if (ok) { setEditing(false); setQr({ tries: 0, loading: false }); }
+          }}>
+            <label>ID da instância<input name="instanceId" required autoComplete="off" spellCheck={false} placeholder="3C2A…" /></label>
+            <label>Token da instância<input name="token" required autoComplete="off" spellCheck={false} type="password" /></label>
+            <label>Token de segurança da conta (Client-Token)<input name="clientToken" required autoComplete="off" spellCheck={false} type="password" /></label>
+            <button className="cta" disabled={busy}>Salvar e gerar QR code</button>
+            {wa && <button type="button" className="pn-link-btn" onClick={() => setEditing(false)}>Cancelar</button>}
+          </form>
+        </>}
+      </section>
+
+      <section className="pn-card">
+        <h2><Icon name="chat" size={18} /> Como funciona</h2>
+        <ul className="pn-checks">
+          <li><Icon name="check" /><span>Cada barbearia conecta o <b>próprio número</b>. O cliente recebe a mensagem do WhatsApp que ele já conhece.</span></li>
+          <li><Icon name="check" /><span>Lembretes, retorno, aniversário, campanhas e cobranças saem sozinhos, em lotes pequenos para proteger o número.</span></li>
+          <li><Icon name="check" /><span>O cliente respondeu <b>“Sim”</b>? O horário é confirmado. <b>“Não”</b> cancela e libera a vaga. <b>“Parar”</b> tira das mensagens automáticas.</span></li>
+          <li><Icon name="check" /><span>Fotos, áudios, documentos e localização que o cliente manda aparecem em <b>Conversas</b>, junto com o histórico dele.</span></li>
+          <li><Icon name="check" /><span>Cliente novo que chama no WhatsApp vira cadastro automaticamente.</span></li>
+        </ul>
+        <p className="pn-sub small">Dica: use um número só da barbearia (de preferência WhatsApp Business) e deixe o celular com internet e bateria.</p>
+      </section>
+    </div>
+  </>;
 }

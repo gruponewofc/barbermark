@@ -98,7 +98,7 @@ export function Effects() {
 /** Ícones desenhados (em vez de símbolos de texto). */
 export type IconName = "check" | "calendar" | "chat" | "bolt" | "home" | "users" | "megaphone" | "sliders" | "scissors"
   | "send" | "plus" | "left" | "right" | "clock" | "x" | "search" | "money" | "chart"
-  | "mic" | "clip" | "smile" | "image" | "camera" | "file" | "pin" | "card" | "eye" | "edit" | "box" | "lock" | "alert" | "copy" | "list";
+  | "mic" | "clip" | "smile" | "image" | "camera" | "file" | "pin" | "card" | "eye" | "edit" | "box" | "lock" | "alert" | "copy" | "list" | "phone" | "qr";
 
 export function Icon({ name, size = 14 }: { name: IconName; size?: number }) {
   const paths: Record<IconName, React.ReactNode> = {
@@ -126,6 +126,8 @@ export function Icon({ name, size = 14 }: { name: IconName; size?: number }) {
     image: <><rect x="3.5" y="4.5" width="17" height="15" rx="3" /><circle cx="9" cy="10" r="1.8" /><path d="M20.5 16l-5-5-8.5 8.5" /></>,
     camera: <><path d="M4 8.5A2 2 0 0 1 6 6.5h2l1.5-2h5l1.5 2h2a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z" /><circle cx="12" cy="12.5" r="3.3" /></>,
     file: <><path d="M14 3.5H7.5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2V8z" /><path d="M14 3.5V8h4.5M9 13h6M9 16.5h4" /></>,
+    phone: <><rect x="7" y="3" width="10" height="18" rx="2.5" /><path d="M11 17.5h2" /></>,
+    qr: <><rect x="4" y="4" width="6" height="6" rx="1" /><rect x="14" y="4" width="6" height="6" rx="1" /><rect x="4" y="14" width="6" height="6" rx="1" /><path d="M14 14h2v2h-2zM18 18h2v2h-2zM14 18h2M18 14h2" /></>,
     pin: <><path d="M12 21s-6.5-5.6-6.5-11a6.5 6.5 0 0 1 13 0c0 5.4-6.5 11-6.5 11z" /><circle cx="12" cy="10" r="2.4" /></>,
     card: <><rect x="3.5" y="6" width="17" height="12" rx="2.5" /><path d="M3.5 10h17M7 14.5h4" /></>,
     eye: <><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z" /><circle cx="12" cy="12" r="3" /></>,

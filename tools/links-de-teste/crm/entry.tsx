@@ -174,7 +174,9 @@ async function state(db: Db, viewer: Viewer) {
   let d = await loadAll(db);
   if (!d) return { shop: null };
   if (await runAutomations(db, d)) d = (await loadAll(db))!;
-  return { ...scope(dashboard(d) as unknown as Parameters<typeof scope>[0], viewer), realRole: "dono" };
+  const wa = (await db.doc("crm/whatsapp").get()).data() ?? null;
+  const whatsapp = wa && (viewer.role === "dono" || viewer.role === "recepcao") ? { provider: "simulado", instanceId: "teste…", status: String(wa.status), phone: (wa.phone as string) ?? null, lastError: null, connectedAt: (wa.connectedAt as string) ?? null } : null;
+  return { ...scope(dashboard(d) as unknown as Parameters<typeof scope>[0], viewer), realRole: "dono", whatsapp };
 }
 
 async function seedDemo(db: Db, d: Data, now = new Date()) {
@@ -299,12 +301,21 @@ async function handle(db: Db, body: Record<string, unknown>, viewer: Viewer) {
       const start = Date.parse(String(body.startsAt));
       if (Number.isNaN(start)) throw new UserError("Confira a data e a hora.");
       if (viewer.role === "cliente" && start < now.getTime() + 15 * 60_000) throw new UserError("Escolha um horário a partir de agora.");
-      checkSlot(pro, start, service.durationMin);
-      return db.collection("appointments").doc(uuid()).set({
-        clientId: body.clientId, serviceId: service.id, professionalId: pro.id, startsAt: new Date(start).toISOString(), status: "agendado",
-        priceCents: viewer.role !== "cliente" && typeof body.priceCents === "number" ? body.priceCents : null,
-        referencePhoto: body.referencePhoto ? JSON.stringify(body.referencePhoto) : null, createdAt: now.toISOString(),
-      });
+      // Serviços a mais no mesmo atendimento (ex.: sobrancelha + risquinho), em sequência.
+      const extraIds = [...new Set(Array.isArray(body.extraServiceIds) ? body.extraServiceIds.map(String) : [])].filter((x) => x !== service.id).slice(0, 5);
+      const chain = [service, ...extraIds.map((x) => d.services.find((s) => s.id === x))];
+      if (chain.some((x) => !x || x.removedAt)) throw new UserError("Um dos serviços escolhidos não é mais oferecido.");
+      checkSlot(pro, start, chain.reduce((sum, x) => sum + x!.durationMin, 0));
+      let at = start;
+      for (const [i, x] of chain.entries()) {
+        await db.collection("appointments").doc(uuid()).set({
+          clientId: body.clientId, serviceId: x!.id, professionalId: pro.id, startsAt: new Date(at).toISOString(), status: "agendado",
+          priceCents: i === 0 && viewer.role !== "cliente" && typeof body.priceCents === "number" ? body.priceCents : null,
+          referencePhoto: i === 0 && body.referencePhoto ? JSON.stringify(body.referencePhoto) : null, createdAt: now.toISOString(),
+        });
+        at += x!.durationMin * 60_000;
+      }
+      return;
     }
     case "status_agendamento": {
       const a = myAppt(body.appointmentId);
@@ -487,10 +498,43 @@ async function handle(db: Db, body: Record<string, unknown>, viewer: Viewer) {
     }
     case "cancelar_cobranca":
       return db.collection("charges").doc(String(body.chargeId)).update({ status: "cancelado" });
+    // WhatsApp: no link de teste a conexão é simulada (a página não fala com a Z-API).
+    case "whatsapp_salvar":
+      text(body.instanceId, 120, "ID da instância");
+      return db.doc("crm/whatsapp").set({ status: "aguardando", polls: 0, phone: null, connectedAt: null });
+    case "whatsapp_status":
+    case "whatsapp_reenviar":
+      return;
+    case "whatsapp_desconectar":
+      return db.doc("crm/whatsapp").set({ status: "desconectado", polls: 0, phone: null, connectedAt: null });
+    case "whatsapp_teste":
+      if (((await db.doc("crm/whatsapp").get()).data()?.status) !== "conectado") throw new UserError("Conecte o WhatsApp antes de testar.");
+      return;
     case "cancelar_assinatura":
       return db.collection("subscriptions").doc(String(body.subscriptionId)).update({ status: "cancelado" });
     default: throw new UserError("Ação desconhecida.");
   }
+}
+
+/** QR de demonstração (não conecta nada de verdade). */
+function fakeQr() {
+  const n = 29, cell = 8;
+  let seed = 7;
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const finder = (x: number, y: number) => [[0, 0], [n - 7, 0], [0, n - 7]].some(([fx, fy]) => x >= fx && x < fx + 7 && y >= fy && y < fy + 7);
+  let rects = "";
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+    let on = rnd() > 0.52;
+    for (const [fx, fy] of [[0, 0], [n - 7, 0], [0, n - 7]]) {
+      if (x >= fx && x < fx + 7 && y >= fy && y < fy + 7) {
+        const dx = x - fx, dy = y - fy;
+        on = dx === 0 || dy === 0 || dx === 6 || dy === 6 || (dx >= 2 && dx <= 4 && dy >= 2 && dy <= 4);
+      }
+    }
+    if (on || (finder(x, y) && false)) rects += `<rect x="${x * cell}" y="${y * cell}" width="${cell}" height="${cell}"/>`;
+  }
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="-8 -8 ${n * cell + 16} ${n * cell + 16}"><rect x="-8" y="-8" width="100%" height="100%" fill="#fff"/><g fill="#111">${rects}</g></svg>`;
+  return "data:image/svg+xml;base64," + btoa(svg);
 }
 
 const realFetch = window.fetch.bind(window);
@@ -509,6 +553,25 @@ window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     } catch {
       return json({ error: "Esse tipo de arquivo não pode ser enviado aqui." }, 415);
     }
+  }
+  if (url.includes("/api/whatsapp/conexao")) {
+    const db = await dbPromise;
+    if (!db) return json({ error: "Abra este link logado na sua conta do Claude." }, 503);
+    const ref = db.doc("crm/whatsapp");
+    const wa = (await ref.get()).data();
+    if (!wa) return json({ connection: null });
+    const conn = (s: Record<string, unknown>) => ({ provider: "simulado", instanceId: "teste…", status: s.status, phone: s.phone ?? null, lastError: null, connectedAt: s.connectedAt ?? null });
+    if ((init?.method ?? "GET").toUpperCase() === "POST") return json({ code: "BMK4-7Q2X" });
+    if (wa.status === "conectado") return json({ connection: conn(wa) });
+    // Simulação: na segunda checagem (uns 15 segundos depois) o "celular" lê o QR.
+    const polls = Number(wa.polls ?? 0) + 1;
+    if (polls >= 2) {
+      const next = { status: "conectado", polls, phone: "(11) 90000-0000 · simulação", connectedAt: new Date().toISOString() };
+      await ref.set(next);
+      return json({ connection: conn(next) });
+    }
+    await ref.update({ polls, status: "aguardando" });
+    return json({ connection: conn(wa), qr: fakeQr() });
   }
   if (!url.includes("/api/painel")) return realFetch(input, init);
   const db = await dbPromise;

@@ -7,12 +7,13 @@ import {
   services, stockMoves, subscriptions, waitlist,
 } from "../../db/schema";
 import { createCharge, type ProviderName } from "../payments";
+import { dispatchPending, getConnection } from "../whatsapp/service";
 import { planCharges } from "./billing";
 import { longDayLabel, waitlistMatches, waitlistMessage, type Block } from "./schedule";
 import { subStatus, type Viewer } from "./access";
 import { buildDemo } from "./demo";
 import {
-  canContact, DEFAULT_TEMPLATES, planAutomations, planCampaign, planRules, returnInfo,
+  canContact, DEFAULT_TEMPLATES, planAutomations, planCampaign, planRules, returnInfo, visitChain,
   type Appointment, type AppointmentStatus, type PlannedMessage, type Rule, type Segment, type Settings, type Shop,
 } from "./engine";
 
@@ -100,12 +101,15 @@ async function sentKeys(db: Db, shopId: string) {
 async function deliver(db: Db, shopId: string, planned: PlannedMessage[], now: Date) {
   if (!planned.length) return 0;
   const sentAt = now.toISOString();
+  // Com o WhatsApp conectado, a mensagem entra na fila e sai de verdade; sem ele, fica no modo de teste.
+  const live = (await getConnection(db, shopId))?.status === "conectado";
   const inserts = planned.map((m) => db.insert(crmMessages).values({
     id: uuid(), shopId, clientId: m.clientId, kind: m.kind, dedupeKey: m.dedupeKey,
     appointmentId: m.appointmentId ?? null, campaignId: m.campaignId ?? null, ruleId: m.ruleId ?? null,
-    body: m.body, channel: "simulado", status: "enviada", sentAt,
+    body: m.body, channel: live ? "whatsapp" : "simulado", status: live ? "pendente" : "enviada", sentAt,
   }).onConflictDoNothing().returning({ id: crmMessages.id }));
   const results = await db.batch(inserts as [typeof inserts[number], ...typeof inserts]);
+  if (live) await dispatchPending(db, shopId);
   return results.reduce((total, rows) => total + rows.length, 0);
 }
 
@@ -127,7 +131,9 @@ export async function runAutomations(db: Db, shop: Shop, now = new Date()) {
     ...(await waitlistNotices(db, shop, input, now)),
     ...(settings.billingEnabled ? await billPlans(db, shop, settings, input, subs, now) : []),
   ];
-  return deliver(db, shop.id, planned, now);
+  const created = await deliver(db, shop.id, planned, now);
+  if (!created) await dispatchPending(db, shop.id); // manda o que ficou na fila da última vez
+  return created;
 }
 
 /** Avisa quem está na lista de espera quando abre uma vaga que serve (uma vez por vaga). */
@@ -234,8 +240,12 @@ export async function applyReply(db: Db, shopId: string, messageId: string, repl
     await db.update(clients).set({ optedOutAt: now.toISOString() })
       .where(and(eq(clients.id, message.clientId), eq(clients.shopId, shopId)));
   } else if (message.appointmentId) {
+    // Vale para o atendimento inteiro (serviços marcados em sequência).
+    const all = await loadAppointments(db, shopId);
+    const first = all.find((x) => x.id === message.appointmentId);
+    const ids = first ? (visitChain(first as Appointment, all as Appointment[]) ?? [first]).map((x) => x.id) : [message.appointmentId];
     await db.update(appointments).set({ status: reply === "confirmar" ? "confirmado" : "cancelado" })
-      .where(and(eq(appointments.id, message.appointmentId), eq(appointments.shopId, shopId), inArray(appointments.status, ["agendado", "confirmado"])));
+      .where(and(inArray(appointments.id, ids), eq(appointments.shopId, shopId), inArray(appointments.status, ["agendado", "confirmado"])));
   }
   return true;
 }
@@ -335,8 +345,11 @@ export async function sendManual(db: Db, shopId: string, clientId: string, body:
   const [client] = await db.select().from(clients).where(and(eq(clients.id, clientId), eq(clients.shopId, shopId))).limit(1);
   if (!client) return false;
   const id = uuid();
+  // Mensagem do cliente (área do cliente) não sai pelo WhatsApp: ela chega pela barbearia.
+  const live = kind === "manual" && (await getConnection(db, shopId))?.status === "conectado";
   await db.insert(crmMessages).values({
-    id, shopId, clientId, kind, dedupeKey: `${kind}:${id}`, body, attachment, channel: "simulado", status: "enviada", sentAt: now.toISOString(),
+    id, shopId, clientId, kind, dedupeKey: `${kind}:${id}`, body, attachment, channel: live ? "whatsapp" : "simulado", status: live ? "pendente" : "enviada", sentAt: now.toISOString(),
   });
+  if (live) await dispatchPending(db, shopId);
   return true;
 }

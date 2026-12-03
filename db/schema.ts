@@ -140,6 +140,9 @@ export const crmMessages = sqliteTable("crm_messages", {
   attachment: text("attachment"),
   // Automação criada pela barbearia que gerou a mensagem.
   ruleId: text("rule_id"),
+  // Id da mensagem no WhatsApp e erro de envio, quando houver.
+  providerMessageId: text("provider_message_id"),
+  deliveryError: text("delivery_error"),
   repliedAt: text("replied_at"),
 }, (t) => [
   uniqueIndex("crm_messages_dedupe_idx").on(t.shopId, t.dedupeKey),
@@ -275,3 +278,21 @@ export const charges = sqliteTable("charges", {
   payUrl: text("pay_url"),
   createdAt: text("created_at").notNull(),
 }, (t) => [index("charges_shop_idx").on(t.shopId, t.dueAt)]);
+
+// Conexão do WhatsApp da barbearia (Z-API, por QR code). Uma por barbearia.
+// Os tokens ficam só no servidor: nunca vão para o navegador.
+export const whatsappConnections = sqliteTable("whatsapp_connections", {
+  shopId: text("shop_id").primaryKey().references(() => barbershops.id),
+  provider: text("provider").notNull().default("zapi"),
+  instanceId: text("instance_id").notNull(),
+  token: text("token").notNull(),
+  clientToken: text("client_token").notNull(),
+  // Segredo no endereço do webhook: só a Z-API dessa barbearia sabe.
+  webhookSecret: text("webhook_secret").notNull().unique(),
+  // aguardando | conectado | desconectado
+  status: text("status").notNull().default("aguardando"),
+  phone: text("phone"),
+  lastError: text("last_error"),
+  connectedAt: text("connected_at"),
+  updatedAt: text("updated_at").notNull(),
+});
