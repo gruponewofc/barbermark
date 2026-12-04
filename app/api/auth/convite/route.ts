@@ -1,17 +1,18 @@
 // Convite da equipe. Só o dono gera; a pessoa abre o link e cria a senha.
+// O convite do DONO quem gera é a Barbermark (painel /admin), com role "dono".
 // PUT  { role: "recepcao" | "barbeiro", refId }   (dono logado)  → { link }
 // GET  ?t=<token>                                                 → dados do convite
 // POST { t, nome?, senha }                                        → aceita e entra
 import { and, eq, isNull } from "drizzle-orm";
 import { getDb } from "../../../../db";
-import { barbershops, invites, members, professionals, sessions, users } from "../../../../db/schema";
+import { barbershops, invites, members, PENDING_OWNER, professionals, sessions, users } from "../../../../db/schema";
 import { hashPassword, passwordProblem, randomToken, sha256 } from "../../../../lib/auth/crypto";
 import { AuthError, fail, ok, readJson, str } from "../../../../lib/auth/http";
 import { createSession, identify } from "../../../../lib/auth/session";
 import { accessFor, getShopForUser, uuid } from "../../../../lib/crm/store";
 
 const WEEK = 7 * 86_400_000;
-const ROLE_NAME = { recepcao: "Recepção", barbeiro: "Barbeiro" } as const;
+const ROLE_NAME = { recepcao: "Recepção", barbeiro: "Barbeiro", dono: "Dono" } as const;
 
 async function findInvite(token: string) {
   const db = getDb();
@@ -23,6 +24,10 @@ async function findInvite(token: string) {
 
 async function refFor(role: string, shopId: string, refId: string) {
   const db = getDb();
+  if (role === "dono") {
+    const [shop] = await db.select().from(barbershops).where(eq(barbershops.id, refId)).limit(1);
+    return shop && shop.id === shopId ? { name: shop.name, email: null, userId: shop.ownerUserId.startsWith(PENDING_OWNER) ? null : shop.ownerUserId } : null;
+  }
   if (role === "recepcao") {
     const [m] = await db.select().from(members).where(and(eq(members.id, refId), eq(members.shopId, shopId))).limit(1);
     return m ? { name: m.name, email: m.email, userId: m.userId } : null;
@@ -65,7 +70,7 @@ export async function GET(req: Request) {
       db.select({ id: users.id }).from(users).where(eq(users.email, inv.email)).limit(1),
     ]);
     if (!shop || !ref) throw new AuthError("Esse convite não vale mais.", 404);
-    return ok({ shop: shop.name, role: ROLE_NAME[inv.role as keyof typeof ROLE_NAME], name: ref.name, email: inv.email, hasAccount: !!account });
+    return ok({ shop: shop.name, role: ROLE_NAME[inv.role as keyof typeof ROLE_NAME], name: inv.name || ref.name, email: inv.email, hasAccount: !!account, owner: inv.role === "dono" });
   } catch (error) {
     return fail(error);
   }
@@ -87,7 +92,8 @@ export async function POST(req: Request) {
       const own = await getShopForUser(db, u.id);
       const [m] = await db.select().from(members).where(eq(members.userId, u.id)).limit(1);
       const [p] = await db.select().from(professionals).where(and(eq(professionals.userId, u.id), isNull(professionals.removedAt))).limit(1);
-      if (own || [m?.shopId, p?.shopId].some((s) => s && s !== inv.shopId)) {
+      const ownOk = inv.role === "dono" && own?.id === inv.shopId; // dono trocando a senha
+      if ((own && !ownOk) || [m?.shopId, p?.shopId].some((s) => s && s !== inv.shopId) || (inv.role === "dono" && (m || p))) {
         throw new AuthError("Esse e-mail já tem acesso a outra barbearia. Peça para o dono usar outro e-mail.", 409);
       }
       // Link novo do dono = senha nova (é assim que a equipe recupera a senha esquecida).
@@ -96,10 +102,14 @@ export async function POST(req: Request) {
     } else {
       const ref = await refFor(inv.role, inv.shopId, inv.refId);
       const id = uuid();
-      await db.insert(users).values({ id, email: inv.email, name: str(body.nome, 80) || ref?.name || inv.email, passwordHash: await hashPassword(senha), createdAt: new Date().toISOString() });
+      await db.insert(users).values({ id, email: inv.email, name: str(body.nome, 80) || inv.name || (inv.role === "dono" ? "" : ref?.name) || inv.email, passwordHash: await hashPassword(senha), createdAt: new Date().toISOString() });
       [u] = await db.select().from(users).where(eq(users.id, id)).limit(1);
     }
-    if (inv.role === "recepcao") await db.update(members).set({ userId: u.id }).where(and(eq(members.id, inv.refId), eq(members.shopId, inv.shopId)));
+    if (inv.role === "dono") {
+      const [shop] = await db.select().from(barbershops).where(eq(barbershops.id, inv.shopId)).limit(1);
+      if (!shop || (!shop.ownerUserId.startsWith(PENDING_OWNER) && shop.ownerUserId !== u.id)) throw new AuthError("Esse convite não vale mais.", 404);
+      await db.update(barbershops).set({ ownerUserId: u.id }).where(eq(barbershops.id, inv.shopId));
+    } else if (inv.role === "recepcao") await db.update(members).set({ userId: u.id }).where(and(eq(members.id, inv.refId), eq(members.shopId, inv.shopId)));
     else await db.update(professionals).set({ userId: u.id }).where(and(eq(professionals.id, inv.refId), eq(professionals.shopId, inv.shopId)));
     await db.update(invites).set({ usedAt: new Date().toISOString() }).where(eq(invites.id, inv.id));
     return ok({ ok: true }, await createSession(db, { kind: "equipe", userId: u.id }));

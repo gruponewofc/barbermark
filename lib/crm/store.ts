@@ -1,10 +1,12 @@
 // Acesso ao banco (D1) para o painel e o CRM. Toda função recebe o shopId
 // e filtra por ele: uma barbearia nunca enxerga dados de outra.
+import { isAdmin } from "../auth/platform";
 import { and, desc, eq, gt, inArray, isNull } from "drizzle-orm";
 import type { getDb } from "../../db";
 import {
   appointments, barbershops, blocks, campaigns, charges, clients, crmMessages, crmRules, crmSettings, members, plans, products, professionals,
   services, stockMoves, subscriptions, waitlist,
+  PENDING_OWNER,
 } from "../../db/schema";
 import { createCharge, type ProviderName } from "../payments";
 import { dispatchPending, getConnection } from "../whatsapp/service";
@@ -61,8 +63,20 @@ export async function uniqueSlug(db: Db, name: string) {
  * criou a barbearia = dono; aceitou convite da recepção = recepção;
  * aceitou convite de barbeiro = barbeiro; entrou pelo WhatsApp = cliente.
  */
-export async function accessFor(db: Db, id: Identity | null): Promise<{ shop: Shop & { slug?: string | null }; viewer: Viewer } | null> {
+/** Igual ao rawAccessFor, mas barbearia bloqueada pela Barbermark não entra. */
+export async function accessFor(db: Db, id: Identity | null) {
+  const access = await rawAccessFor(db, id);
+  return access && (access.support || !access.shop.blockedAt) ? access : null;
+}
+
+type Access = { shop: Shop & { slug?: string | null; blockedAt?: string | null }; viewer: Viewer; support?: boolean };
+export async function rawAccessFor(db: Db, id: Identity | null): Promise<Access | null> {
   if (!id) return null;
+  // Modo suporte: administrador da Barbermark vê a barbearia como dono (até bloqueada).
+  if (id.kind === "equipe" && id.supportShopId && isAdmin(id)) {
+    const [shop] = await db.select().from(barbershops).where(eq(barbershops.id, id.supportShopId)).limit(1);
+    if (shop) return { shop, viewer: { role: "dono" }, support: true };
+  }
   if (id.kind === "cliente") {
     const [[shop], [client]] = await Promise.all([
       db.select().from(barbershops).where(eq(barbershops.id, id.shopId)).limit(1),
@@ -249,7 +263,7 @@ async function loadSubscriptions(db: Db, shopId: string) {
 }
 
 export async function runAllShops(db: Db, now = new Date()) {
-  const shops = await db.select().from(barbershops);
+  const shops = (await db.select().from(barbershops)).filter((s) => !s.blockedAt && !s.ownerUserId.startsWith(PENDING_OWNER));
   let sent = 0;
   for (const shop of shops) sent += await runAutomations(db, shop, now);
   return { shops: shops.length, sent };

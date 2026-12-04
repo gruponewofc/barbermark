@@ -1,29 +1,21 @@
 "use client";
 
-// Cadastro do DONO: cria a conta e a barbearia juntas.
+// Não existe cadastro aberto: o acesso de cada barbearia é criado pela Barbermark.
+// A página continua existindo para quem chegar por um link antigo.
 import Link from "next/link";
-import { go } from "../entrar/nav";
-import { AuthShell, ErrorLine, formValue, PasswordInput, post, useSubmit } from "../entrar/auth-ui";
+import { Icon } from "../effects";
+import { AuthShell } from "../entrar/auth-ui";
 
 export default function CriarConta() {
-  const { busy, error, run } = useSubmit();
   return <AuthShell>
     <section className="au-card">
-      <div><span className="eyebrow">Para donos de barbearia</span><h1>Crie a conta da sua barbearia</h1></div>
-      <p>Você vira o dono do painel. Depois é só convidar a recepção e os barbeiros e mandar o link do app para os clientes.</p>
-      <form className="pn-form" onSubmit={(e) => {
-        e.preventDefault();
-        const data = { acao: "cadastro", nome: formValue(e, "nome"), barbearia: formValue(e, "barbearia"), email: formValue(e, "email"), senha: formValue(e, "senha") };
-        run(async () => { await post("/api/auth/equipe", data); go("/painel"); });
-      }}>
-        <label>Seu nome<input name="nome" required maxLength={80} autoComplete="name" /></label>
-        <label>Nome da barbearia<input name="barbearia" required maxLength={80} placeholder="Ex.: Barbearia do Caio" /></label>
-        <label>E-mail<input name="email" type="email" required autoComplete="email" inputMode="email" /></label>
-        <PasswordInput autoComplete="new-password" hint="Pelo menos 8 caracteres, com letras e números." />
-        <ErrorLine text={error} />
-        <button className="cta" disabled={busy}>{busy ? "Criando…" : "Criar conta e abrir o painel"}</button>
-      </form>
-      <p className="au-foot">Já tem conta? <Link href="/entrar">Entrar</Link></p>
+      <div><span className="eyebrow">Para donos de barbearia</span><h1>O acesso é liberado pela Barbermark</h1></div>
+      <p>Quando você contrata a Barbermark, a gente cria o acesso da sua barbearia e te manda o login pelo WhatsApp. Aí é só entrar.</p>
+      <ul className="au-who">
+        <li><Icon name="check" /><span><b>Já recebeu o login?</b> Entre com o e-mail e a senha que a Barbermark mandou.</span></li>
+        <li><Icon name="check" /><span><b>Recebeu um link?</b> Abra o link e crie a sua senha.</span></li>
+      </ul>
+      <Link className="cta" href="/entrar">Ir para o login</Link>
     </section>
   </AuthShell>;
 }

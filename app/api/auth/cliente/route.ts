@@ -19,7 +19,7 @@ const MIN = 60_000;
 async function shopBySlug(slug: string) {
   if (!/^[a-z0-9-]{1,50}$/.test(slug)) return null;
   const [shop] = await getDb().select().from(barbershops).where(eq(barbershops.slug, slug)).limit(1);
-  return shop ?? null;
+  return shop && !shop.blockedAt ? shop : null;
 }
 
 const digits = (v: unknown) => str(v, 30).replace(/\D/g, "").replace(/^55(?=\d{10,11}$)/, "");
@@ -32,7 +32,7 @@ export async function GET(req: Request) {
     if (busca) {
       if (busca.length < 3) return ok({ shops: [] });
       const rows = await getDb().select({ name: barbershops.name, slug: barbershops.slug }).from(barbershops)
-        .where(and(like(barbershops.name, `%${busca}%`), isNotNull(barbershops.slug))).limit(8);
+        .where(and(like(barbershops.name, `%${busca}%`), isNotNull(barbershops.slug), isNull(barbershops.blockedAt))).limit(8);
       return ok({ shops: rows });
     }
     const shop = await shopBySlug(params.get("b") ?? "");

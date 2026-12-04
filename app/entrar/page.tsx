@@ -46,13 +46,13 @@ export default function Entrar() {
       </form>
       <details className="au-forgot"><summary>Esqueci minha senha</summary>
         <p><b>Recepção e barbeiros:</b> peça para o dono tocar em <b>Novo link de acesso</b> no seu nome (em Serviços e equipe). Pelo link você cria uma senha nova.</p>
-        <p><b>Dono:</b> fale com o suporte da Barbermark pelo WhatsApp para recuperar o acesso.</p>
+        <p><b>Dono:</b> fale com a Barbermark pelo WhatsApp. A gente libera uma senha nova na hora.</p>
       </details>
       <ul className="au-who">
-        <li><Icon name="check" /><span><b>Dono:</b> crie a conta da barbearia uma vez e entre sempre com o seu e-mail.</span></li>
+        <li><Icon name="check" /><span><b>Dono:</b> a Barbermark libera o seu acesso quando você contrata. Entre com o e-mail e a senha que você recebeu.</span></li>
         <li><Icon name="check" /><span><b>Recepção e barbeiros:</b> o dono manda um link de convite. Você cria a senha por ele e depois entra aqui.</span></li>
       </ul>
-      <p className="au-foot">Primeira vez como dono? <Link href="/criar-conta">Criar conta da barbearia</Link></p>
+      <p className="au-foot">Ainda não usa a Barbermark? <Link href="/criar-conta">Como contratar</Link></p>
     </section> : <section className="au-card">
       <div><span className="eyebrow">Clientes</span><h1>Entre pelo app da sua barbearia</h1></div>
       <p>Você entra com o seu número do WhatsApp, sem senha: a barbearia manda um código no seu WhatsApp. Use o link ou o QR code que a barbearia te passou, ou procure pelo nome:</p>

@@ -1,14 +1,13 @@
 // Login da equipe (dono, recepção, barbeiro): e-mail + senha.
 // POST { acao: "entrar", email, senha }
-// POST { acao: "cadastro", nome, email, senha, barbearia }  → cria a conta do DONO e a barbearia
 // POST { acao: "sair" }
 import { eq } from "drizzle-orm";
 import { getDb } from "../../../../db";
 import { users } from "../../../../db/schema";
-import { hashPassword, passwordProblem, verifyPassword } from "../../../../lib/auth/crypto";
+import { verifyPassword } from "../../../../lib/auth/crypto";
 import { AuthError, emailOk, fail, ok, readJson, str } from "../../../../lib/auth/http";
 import { clearCookie, createSession, destroySession } from "../../../../lib/auth/session";
-import { createShop, uuid } from "../../../../lib/crm/store";
+import { CLOSED_SIGNUP } from "../../../../lib/auth/platform";
 
 // Hash de mentira para o tempo de resposta não revelar se o e-mail existe.
 const DUMMY = "pbkdf2$100000$AAAAAAAAAAAAAAAAAAAAAA==$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
@@ -33,21 +32,8 @@ export async function POST(req: Request) {
       return ok({ ok: true }, await createSession(db, { kind: "equipe", userId: u.id }));
     }
 
-    if (acao === "cadastro") {
-      const nome = str(body.nome, 80);
-      const barbearia = str(body.barbearia, 80);
-      if (!nome) throw new AuthError("Digite seu nome.");
-      if (!barbearia) throw new AuthError("Digite o nome da barbearia.");
-      const weak = passwordProblem(senha);
-      if (weak) throw new AuthError(weak);
-      const [exists] = await db.select({ id: users.id }).from(users).where(eq(users.email, email)).limit(1);
-      if (exists) throw new AuthError("Já existe uma conta com esse e-mail. Entre com a sua senha.", 409);
-      const id = uuid();
-      await db.insert(users).values({ id, email, name: nome, passwordHash: await hashPassword(senha), createdAt: new Date().toISOString() });
-      // Quem cria a conta por aqui é o dono: a barbearia nasce junto.
-      await createShop(db, id, barbearia);
-      return ok({ ok: true }, await createSession(db, { kind: "equipe", userId: id }));
-    }
+    // Não existe cadastro pelo site: a Barbermark cria o acesso de cada barbearia.
+    if (acao === "cadastro") throw new AuthError(CLOSED_SIGNUP, 403);
     throw new AuthError("Ação desconhecida.");
   } catch (error) {
     return fail(error);

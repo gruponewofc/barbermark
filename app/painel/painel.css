@@ -617,3 +617,7 @@ a.mini{display:inline-flex;align-items:center;gap:6px;text-decoration:none}
 @media (max-width:860px){.pn-viewas-out{display:block}}
 .cl-head-r{display:flex;align-items:center;gap:12px}
 .cl-head-r .pn-logout{min-height:32px;padding:0 10px;font-size:12px}
+/* Modo suporte (administrador da Barbermark) */
+.pn-support{position:relative;z-index:41;display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;padding:8px 16px;background:#2a1f05;border-bottom:1px solid #6b5212;color:#ffd77a;font-size:13px}
+.pn-support b{color:#fff1c9}
+.pn-support span{display:flex;align-items:center;gap:8px}

@@ -11,6 +11,7 @@ import Entrar from "/home/user/barbermark/app/entrar/page";
 import CriarConta from "/home/user/barbermark/app/criar-conta/page";
 import Convite from "/home/user/barbermark/app/convite/[token]/page";
 import AppCliente from "/home/user/barbermark/app/b/[slug]/page";
+import Admin from "/home/user/barbermark/app/admin/page";
 import { Icon } from "/home/user/barbermark/app/effects";
 import { hashPassword, passwordProblem, sixDigits, slugify, verifyPassword } from "/home/user/barbermark/lib/auth/crypto";
 import { samePhone } from "/home/user/barbermark/lib/whatsapp/inbound";
@@ -664,6 +665,19 @@ window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     await ref.update({ polls, status: "aguardando" });
     return json({ connection: conn(wa), qr: fakeQr() });
   }
+  if (url.includes("/api/admin")) {
+    const db = await dbPromise;
+    if (!db) return json({ error: "Abra este link logado na sua conta do Claude." }, 503);
+    try {
+      const body = (init?.method ?? "GET").toUpperCase() === "POST" ? JSON.parse(String(init?.body ?? "{}")) : {};
+      return json(await adminApi(db, (init?.method ?? "GET").toUpperCase(), body));
+    } catch (error) {
+      if (error instanceof AuthFail) return json({ error: error.message }, error.status);
+      if (error instanceof UserError) return json({ error: error.message }, 400);
+      console.error(error);
+      return json({ error: "Algo deu errado. Tente novamente." }, 500);
+    }
+  }
   if (url.includes("/api/auth/")) {
     const db = await dbPromise;
     if (!db) return json({ error: "Abra este link logado na sua conta do Claude." }, 503);
@@ -683,7 +697,12 @@ window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
   try {
     // Quem está logado decide a área, igual ao sistema. Só o dono pode usar "Ver como".
     const who = await whoIsLogged(db);
-    if (!who) return json({ error: "Faça login para acessar o painel." }, 401);
+    if (!who) {
+      const sess = getSess();
+      const shop = (await db.doc("crm/shop").get()).data();
+      if (sess && sess.kind !== "suporte" && shop?.blockedAt) return json({ shop: null, blocked: true });
+      return json({ error: "Faça login para acessar o painel." }, 401);
+    }
     let viewer: Viewer = who;
     if ((init?.method ?? "GET").toUpperCase() === "POST") {
       if (!((await user?.isOwner().catch(() => false)) ?? false)) return json({ error: "Só o dono deste link de teste pode fazer alterações." }, 403);
@@ -696,7 +715,12 @@ window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     }
     const sess = getSess();
     const u = sess?.kind === "equipe" ? (await loadAuth(db)).users.find((x) => x.id === sess.userId) : undefined;
-    return json(await state(db, viewer, who.role, u ? { name: u.name, email: u.email } : null));
+    const st = await state(db, viewer, who.role, u ? { name: u.name, email: u.email } : null) as Record<string, unknown>;
+    if (sess?.kind === "suporte" && st.shop) {
+      const shop = st.shop as { name: string; blockedAt?: string | null };
+      st.support = { shopName: shop.name, blocked: !!shop.blockedAt };
+    }
+    return json(st);
   } catch (error) {
     if (error instanceof UserError) return json({ error: error.message }, 400);
     console.error(error);
@@ -715,10 +739,10 @@ class AuthFail extends Error {
   constructor(message: string, status = 400) { super(message); this.status = status; }
 }
 type TUser = { id: string; email: string; name: string; hash: string; owner: boolean; createdAt: string };
-type TInvite = { token: string; role: "recepcao" | "barbeiro"; refId: string; email: string; name: string; expiresAt: string; usedAt: string | null };
+type TInvite = { token: string; role: "recepcao" | "barbeiro" | "dono"; refId: string; email: string; name: string; expiresAt: string; usedAt: string | null };
 type TCode = { phone: string; code: string; expiresAt: string; tries: number; usedAt: string | null; createdAt: string };
 type Auth = { users: TUser[]; invites: TInvite[]; codes: TCode[] };
-type Sess = { kind: "equipe"; userId: string } | { kind: "cliente"; clientId: string };
+type Sess = { kind: "equipe"; userId: string } | { kind: "cliente"; clientId: string } | { kind: "suporte" };
 
 const bus = new EventTarget();
 const SESS_KEY = "bm_teste_sessao";
@@ -736,7 +760,7 @@ async function loadAuth(db: Db): Promise<Auth> {
   return { users: a?.users ?? [], invites: a?.invites ?? [], codes: (a?.codes ?? []).slice(-50) };
 }
 const saveAuth = (db: Db, a: Auth) => db.doc("crm/auth").set(a as unknown as Record<string, unknown>);
-const ROLE_NAME = { recepcao: "Recepção", barbeiro: "Barbeiro" } as const;
+const ROLE_NAME = { recepcao: "Recepção", barbeiro: "Barbeiro", dono: "Dono" } as const;
 const hex = (n: number) => Array.from(crypto.getRandomValues(new Uint8Array(n)), (b) => b.toString(16).padStart(2, "0")).join("");
 const field = (v: unknown, max = 200) => String(v ?? "").trim().slice(0, max);
 const mailOk = (e: string) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e);
@@ -746,7 +770,8 @@ async function whoIsLogged(db: Db): Promise<Viewer | null> {
   const sess = getSess();
   if (!sess) return null;
   const d = await loadAll(db);
-  if (!d) return sess.kind === "equipe" ? { role: "dono" } : null;
+  if (sess.kind === "suporte") return d ? { role: "dono" } : null;
+  if (!d || (d.shop as { blockedAt?: string | null }).blockedAt) return null;
   if (sess.kind === "cliente") return d.clients.some((c) => c.id === sess.clientId) ? { role: "cliente", clientId: sess.clientId } : null;
   const auth = await loadAuth(db);
   const u = auth.users.find((x) => x.id === sess.userId);
@@ -773,23 +798,7 @@ async function authApi(db: Db, url: string, method: string, body: Record<string,
       setSess({ kind: "equipe", userId: u.id });
       return { ok: true };
     }
-    if (acao === "cadastro") {
-      const nome = field(body.nome, 80), barbearia = field(body.barbearia, 80);
-      if (nome.length < 2) throw new AuthFail("Digite seu nome.");
-      if (barbearia.length < 2) throw new AuthFail("Digite o nome da barbearia.");
-      if (!mailOk(email)) throw new AuthFail("Confira o e-mail.");
-      const problem = passwordProblem(senha);
-      if (problem) throw new AuthFail(problem);
-      if (auth.users.some((x) => x.email === email)) throw new AuthFail("Esse e-mail já tem conta. Entre com ele.", 409);
-      const owner = auth.users.find((x) => x.owner);
-      if (owner) throw new AuthFail(`Esta barbearia de teste já tem dono (${owner.email}). Entre com ele, ou toque em "Modo teste" e depois em "Apagar contas de teste".`, 409);
-      const u: TUser = { id: uuid(), email, name: nome, hash: await hashPassword(senha, 20_000), owner: true, createdAt: new Date(now).toISOString() };
-      await saveAuth(db, { ...auth, users: [...auth.users, u] });
-      if (d) await db.doc("crm/shop").update({ name: barbearia });
-      else await handle(db, { action: "criar_barbearia", name: barbearia }, { role: "dono" });
-      setSess({ kind: "equipe", userId: u.id });
-      return { ok: true };
-    }
+    if (acao === "cadastro") throw new AuthFail("O acesso das barbearias é liberado pela Barbermark. Fale com a gente para contratar.", 403);
     throw new AuthFail("Ação inválida.");
   }
 
@@ -814,19 +823,28 @@ async function authApi(db: Db, url: string, method: string, body: Record<string,
     const inv = auth.invites.find((i) => i.token === token && !i.usedAt && Date.parse(i.expiresAt) > now);
     if (!inv || !d) throw new AuthFail("Esse convite não vale mais. Peça um novo para o dono da barbearia.", 404);
     const existing = auth.users.find((u) => u.email === inv.email);
-    if (method === "GET") return { shop: d.shop.name, role: ROLE_NAME[inv.role], name: inv.name, email: inv.email, hasAccount: !!existing };
+    if (method === "GET") return { shop: d.shop.name, role: ROLE_NAME[inv.role], name: inv.name, email: inv.email, hasAccount: !!existing, owner: inv.role === "dono" };
     const senha = String(body.senha ?? "");
     let u = existing;
     const problem = passwordProblem(senha);
     if (problem) throw new AuthFail(problem);
     if (u) {
-      if (u.owner) throw new AuthFail("Esse e-mail é o do dono. Use outro e-mail para a equipe.");
+      if (u.owner && inv.role !== "dono") throw new AuthFail("Esse e-mail é o do dono. Use outro e-mail para a equipe.");
       u = { ...u, hash: await hashPassword(senha, 20_000) }; // link novo = senha nova
     } else {
       u = { id: uuid(), email: inv.email, name: field(body.nome, 80) || inv.name, hash: await hashPassword(senha, 20_000), owner: false, createdAt: new Date(now).toISOString() };
     }
     const users = existing ? auth.users.map((x) => x.id === u.id ? u : x) : [...auth.users, u];
     await saveAuth(db, { ...auth, users, invites: auth.invites.map((i) => i.token === inv.token ? { ...i, usedAt: new Date(now).toISOString() } : i) });
+    if (inv.role === "dono") {
+      const owner = auth.users.find((x) => x.owner);
+      if (owner && owner.id !== u.id) throw new AuthFail("Esse convite não vale mais.", 404);
+      u = { ...u, owner: true };
+      const next = { ...auth, users: users.map((x) => x.id === u!.id ? u! : x), invites: auth.invites.map((i) => i.token === inv.token ? { ...i, usedAt: new Date(now).toISOString() } : i) };
+      await saveAuth(db, next);
+      setSess({ kind: "equipe", userId: u.id });
+      return { ok: true };
+    }
     await db.collection(inv.role === "recepcao" ? "members" : "professionals").doc(inv.refId).update({ userId: u.id });
     setSess({ kind: "equipe", userId: u.id });
     return { ok: true };
@@ -877,6 +895,74 @@ async function authApi(db: Db, url: string, method: string, body: Record<string,
   throw new AuthFail("Ação inválida.");
 }
 
+/** Painel Barbermark no link de teste: aqui só cabe uma barbearia (a do exemplo). */
+async function adminApi(db: Db, method: string, body: Record<string, unknown>) {
+  const auth = await loadAuth(db);
+  const d = await loadAll(db);
+  const now = Date.now();
+  const owner = auth.users.find((u) => u.owner);
+  const pendingInv = [...auth.invites].reverse().find((i) => i.role === "dono" && !i.usedAt && Date.parse(i.expiresAt) > now);
+  const shops = () => d && (owner || pendingInv) ? [{
+    id: "main", name: d.shop.name, slug: slugify(d.shop.name), createdAt: (d.shop as { createdAt?: string }).createdAt ?? new Date(now).toISOString(),
+    blockedAt: (d.shop as { blockedAt?: string | null }).blockedAt ?? null,
+    owner: owner ? { name: owner.name, email: owner.email } : null,
+    pending: owner ? null : { email: pendingInv?.email ?? null, name: pendingInv?.name ?? null, expiresAt: pendingInv?.expiresAt ?? null },
+    clients: d.clients.length, team: d.professionals.filter((x) => !x.removedAt).length,
+  }] : [];
+  if (method === "GET") return { me: { name: "Fundador (teste)", email: "" }, shops: shops() };
+  const acao = field(body.acao, 30);
+  const ownerInvite = async (email: string, name: string) => {
+    const token = hex(16);
+    const invites = auth.invites.map((i) => i.role === "dono" && !i.usedAt ? { ...i, usedAt: new Date(now).toISOString() } : i);
+    invites.push({ token, role: "dono", refId: "main", email, name, expiresAt: new Date(now + 7 * 86_400_000).toISOString(), usedAt: null });
+    auth.invites = invites.slice(-40);
+    bus.dispatchEvent(new Event("change"));
+    return navUrl(`/convite/${token}`);
+  };
+  if (acao === "nova_barbearia") {
+    if (owner || pendingInv) throw new AuthFail('No link de teste só cabe uma barbearia. Para começar de novo, toque em "Modo teste" e depois em "Apagar contas de teste".', 409);
+    const name = field(body.barbearia, 80), dono = field(body.dono, 80), email = field(body.email).toLowerCase(), senha = String(body.senha ?? "");
+    if (name.length < 2) throw new AuthFail("Digite o nome da barbearia.");
+    if (dono.length < 2) throw new AuthFail("Digite o nome do dono.");
+    if (!mailOk(email)) throw new AuthFail("Digite o e-mail do dono.");
+    if (auth.users.some((u) => u.email === email)) throw new AuthFail("Esse e-mail já tem acesso a uma barbearia. Use outro e-mail para o dono.", 409);
+    if (senha) { const weak = passwordProblem(senha); if (weak) throw new AuthFail(weak); }
+    if (d) await db.doc("crm/shop").update({ name, blockedAt: null });
+    else await handle(db, { action: "criar_barbearia", name }, { role: "dono" });
+    let link: string | null = null;
+    if (senha) auth.users.push({ id: uuid(), email, name: dono, hash: await hashPassword(senha, 20_000), owner: true, createdAt: new Date(now).toISOString() });
+    else link = await ownerInvite(email, dono);
+    await saveAuth(db, auth);
+    const fresh = await adminApi(db, "GET", {}) as { shops: unknown[] };
+    return { link, login: senha ? { url: navUrl("/entrar"), email } : null, shops: fresh.shops };
+  }
+  if (!d) throw new AuthFail("Barbearia não encontrada.", 404);
+  if (acao === "link_dono") {
+    const email = owner?.email ?? pendingInv?.email, name = owner?.name ?? pendingInv?.name ?? "";
+    if (!email) throw new AuthFail("Essa barbearia não tem e-mail do dono.");
+    const link = await ownerInvite(email, name);
+    await saveAuth(db, auth);
+    return { link, shops: shops() };
+  }
+  if (acao === "senha_dono") {
+    if (!owner) throw new AuthFail("O dono ainda não criou a conta. Mande o link de acesso para ele.");
+    const senha = String(body.senha ?? ""), weak = passwordProblem(senha);
+    if (weak) throw new AuthFail(weak);
+    owner.hash = await hashPassword(senha, 20_000);
+    await saveAuth(db, auth);
+    return { login: { url: navUrl("/entrar"), email: owner.email }, shops: shops() };
+  }
+  if (acao === "bloquear") {
+    await db.doc("crm/shop").update({ blockedAt: body.bloquear === true ? new Date(now).toISOString() : null });
+    const fresh = await adminApi(db, "GET", {}) as { shops: unknown[] };
+    bus.dispatchEvent(new Event("change"));
+    return { shops: fresh.shops };
+  }
+  if (acao === "suporte") { setSess({ kind: "suporte" }); return { ok: true, shop: d.shop.name }; }
+  if (acao === "sair_suporte") { setSess(null); return { ok: true }; }
+  throw new AuthFail("Ação desconhecida.");
+}
+
 // Rotas no "#": a página é uma só, mas as telas são as mesmas do site.
 const readPath = () => { const h = location.hash.replace(/^#/, ""); return h.startsWith("/") ? h : "/"; };
 const navUrl = (path: string) => `${location.href.split("#")[0]}#${path}`;
@@ -895,7 +981,7 @@ function App() {
     return () => { window.removeEventListener("hashchange", f); bus.removeEventListener("nav", f); };
   }, []);
   const p = path === "/" ? (getSess() ? "/painel" : "/entrar") : path;
-  const page = p.startsWith("/entrar") ? <Entrar /> : p.startsWith("/criar-conta") ? <CriarConta />
+  const page = p.startsWith("/admin") ? <Admin /> : p.startsWith("/entrar") ? <Entrar /> : p.startsWith("/criar-conta") ? <CriarConta />
     : p.startsWith("/convite/") ? <Convite /> : p.startsWith("/b/") ? <AppCliente /> : <Painel />;
   return <><Fragment key={n + p}>{page}</Fragment><TestKit /></>;
 }
@@ -912,6 +998,7 @@ async function loadKit(db: Db): Promise<Kit> {
   const sess = getSess();
   let who = "Ninguém logado nesta aba";
   if (sess?.kind === "equipe") { const u = auth.users.find((x) => x.id === sess.userId); if (u && viewer) who = `${u.name} · ${label(u)}`; }
+  if (sess?.kind === "suporte") who = "Fundador · modo suporte";
   if (sess?.kind === "cliente" && viewer) who = `${d?.clients.find((c) => c.id === sess.clientId)?.name ?? "Cliente"} · Cliente`;
   const now = Date.now();
   return {
@@ -943,14 +1030,16 @@ function TestKit() {
       await Promise.all(d.members.filter((m) => m.userId).map((m) => db.collection("members").doc(m.id).update({ userId: null })));
       await Promise.all(d.professionals.filter((x) => (x as { userId?: string }).userId).map((x) => db.collection("professionals").doc(x.id).update({ userId: null })));
     }
-    setSess(null); goTo("/criar-conta");
+    await db.doc("crm/shop").update({ blockedAt: null });
+    setSess(null); goTo("/admin");
   };
   return <div className={"tk" + (open ? " open" : "")}>
     {open && <div className="tk-panel" role="dialog" aria-label="Modo teste">
       <div className="tk-head"><b>Modo teste</b><button type="button" className="pn-icon-btn sm" aria-label="Fechar" onClick={() => setOpen(false)}><Icon name="x" /></button></div>
       <p className="tk-who"><Icon name="lock" /> {kit?.who ?? "…"}</p>
       <ol className="tk-steps">
-        <li>Crie a conta do <b>dono</b> (vira dono da barbearia de exemplo).</li>
+        <li>No <b>Painel Barbermark</b> (o seu, de fundador), crie a barbearia e o acesso do dono.</li>
+        <li>Entre como dono com o e-mail e a senha que você definiu.</li>
         <li>Em <b>Serviços e equipe</b>, gere o link de acesso de um barbeiro ou da recepção.</li>
         <li>Abra o convite aqui embaixo e crie a senha: você cai na área daquela pessoa.</li>
         <li>Abra o <b>app do cliente</b> e entre com qualquer WhatsApp. O código aparece na tela.</li>
@@ -963,7 +1052,7 @@ function TestKit() {
       </div>}
       <div className="tk-group"><small>Telas</small>
         <button type="button" onClick={() => goTo("/entrar")}>Tela de login</button>
-        <button type="button" onClick={() => goTo("/criar-conta")}>Criar conta do dono</button>
+        <button type="button" onClick={() => goTo("/admin")}>Painel Barbermark (fundador)</button>
         {kit?.slug && <button type="button" onClick={() => goTo(`/b/${kit.slug}`)}>App do cliente</button>}
         <button type="button" onClick={() => goTo("/painel")}>Painel</button>
       </div>

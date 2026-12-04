@@ -90,7 +90,8 @@ type Dashboard = {
   plans: Plan[]; subscriptions: Sub[]; rules: RuleRow[]; members: Member[];
   blocks: Block[]; waitlist: Wait[]; products: Product[]; stockMoves: Move[]; charges: Charge[];
   viewer: Viewer; realRole: Role; whatsapp?: WaConnection; gateway?: Gateway; cardEnabled?: boolean;
-  slug?: string | null; me?: { name: string; email: string; viaChatGPT?: boolean } | null;
+  slug?: string | null; me?: { name: string; email: string; viaChatGPT?: boolean } | null; blocked?: boolean; admin?: boolean;
+  support?: { shopName: string; blocked: boolean } | null;
 };
 type Act = (payload: Record<string, unknown>, success?: string) => Promise<Dashboard | false>;
 type View = "inicio" | "agenda" | "conversas" | "clientes" | "campanhas" | "automacoes" | "planos" | "produtos" | "financeiro" | "cadastros" | "whatsapp";
@@ -240,26 +241,33 @@ export default function Painel() {
       <span className="eyebrow">Painel da barbearia</span>
       <h1>Entre para abrir sua agenda e o CRM.</h1>
       <Link className="cta" href="/entrar">Entrar</Link>
-      <p className="pn-sub">Primeira vez? <Link className="au-link" href="/criar-conta">Crie a conta da sua barbearia</Link>.</p>
     </section></Shell>;
   }
   if (status === "erro" || !data) return <Shell><p className="pn-alert">{error}</p></Shell>;
 
   if (!data.shop) {
     return <Shell><section className="pn-card pn-narrow glow">
-      <span className="eyebrow">Bem-vindo à Barbermark</span>
-      <h1>Qual é o nome da sua barbearia?</h1>
-      <p className="pn-sub">Depois você pode carregar um exemplo completo para ver a agenda, as conversas e o CRM funcionando.</p>
-      <form className="pn-form" onSubmit={(e) => { e.preventDefault(); act({ action: "criar_barbearia", name: field(e, "name") }); }}>
-        <label>Nome da barbearia<input id="shop-name" name="name" required maxLength={80} placeholder="Ex.: Barbearia do Caio" /></label>
-        <button className="cta" disabled={busy}>Criar minha barbearia</button>
-      </form>
+      {data.admin ? <>
+        <span className="eyebrow">Equipe Barbermark</span>
+        <h1>Você é administrador da Barbermark.</h1>
+        <p className="pn-sub">As barbearias, os acessos dos donos e os bloqueios ficam no Painel Barbermark.</p>
+        <Link className="cta" href="/admin">Abrir o Painel Barbermark</Link>
+      </> : data.blocked ? <>
+        <span className="eyebrow">Acesso suspenso</span>
+        <h1>O acesso desta barbearia está suspenso.</h1>
+        <p className="pn-sub">Fale com a Barbermark pelo WhatsApp para regularizar e liberar o painel de novo. Seus dados continuam guardados.</p>
+      </> : <>
+        <span className="eyebrow">Sem barbearia</span>
+        <h1>Sua conta ainda não está ligada a uma barbearia.</h1>
+        <p className="pn-sub">Se você é da equipe, peça para o dono mandar o link de acesso. Se você é dono, fale com a Barbermark para liberar a sua barbearia.</p>
+      </>}
+      <Logout />
     </section><Toast toast={toast} /></Shell>;
   }
 
   const props = { data, busy, act, now, openChat, setView, say };
   const role = data.viewer?.role ?? "dono";
-  const viewAs = data.realRole === "dono" ? <ViewAs roster={roster} como={como} onChange={switchTo} /> : null;
+  const viewAs = data.realRole === "dono" ? <>{data.support && <SupportBar support={data.support} />}<ViewAs roster={roster} como={como} onChange={switchTo} /></> : null;
   if (role === "cliente") return <Shell>{viewAs}<ClientApp {...props} showLogout={!viewAs} /><Toast toast={toast} /></Shell>;
   const views = VIEWS.filter((v) => v.roles.includes(role));
   const shown = views.some((v) => v.id === view) ? view : "inicio";
@@ -304,6 +312,19 @@ export default function Painel() {
 }
 
 type Props = { data: Dashboard; busy: boolean; act: Act; now: number; openChat: (id: string) => void; setView: (v: View) => void; say: (text: string, bad?: boolean) => void };
+
+/** Faixa do modo suporte (administrador da Barbermark dentro de uma barbearia). */
+function SupportBar({ support }: { support: { shopName: string; blocked: boolean } }) {
+  const [busy, setBusy] = useState(false);
+  return <div className="pn-support" role="status">
+    <span><Icon name="lock" /> <b>Modo suporte</b> · você está no painel da {support.shopName} como dono{support.blocked ? " (barbearia bloqueada)" : ""}</span>
+    <button type="button" className="mini" disabled={busy} onClick={async () => {
+      setBusy(true);
+      await fetch("/api/admin", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ acao: "sair_suporte" }) }).catch(() => null);
+      go("/admin");
+    }}><Icon name="right" /> Voltar ao Painel Barbermark</button>
+  </div>;
+}
 
 function Logout() {
   const [busy, setBusy] = useState(false);

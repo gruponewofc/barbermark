@@ -25,8 +25,13 @@ export const barbershops = sqliteTable("barbershops", {
   // Endereço do app dos clientes: barbermark.com.br/b/<slug>
   slug: text("slug").unique(),
   timezone: text("timezone").notNull().default("America/Sao_Paulo"),
+  // Bloqueada pela Barbermark (ex.: mensalidade atrasada): ninguém entra no painel.
+  blockedAt: text("blocked_at"),
   createdAt: text("created_at").notNull(),
 });
+// Barbearia criada pela Barbermark ainda sem dono: owner_user_id fica "pendente:<id>"
+// até o dono abrir o link e criar a senha.
+export const PENDING_OWNER = "pendente:";
 
 export const clients = sqliteTable("clients", {
   id: text("id").primaryKey(),
@@ -373,11 +378,12 @@ export const loginCodes = sqliteTable("login_codes", {
 export const invites = sqliteTable("invites", {
   id: text("id").primaryKey(), // hash do token
   shopId: text("shop_id").notNull(),
-  // recepcao | barbeiro
+  // recepcao | barbeiro | dono (dono: convite feito pela Barbermark)
   role: text("role").notNull(),
-  // id do members (recepção) ou do professionals (barbeiro)
+  // id do members (recepção), do professionals (barbeiro) ou da barbearia (dono)
   refId: text("ref_id").notNull(),
   email: text("email").notNull(),
+  name: text("name"),
   expiresAt: text("expires_at").notNull(),
   usedAt: text("used_at"),
   createdAt: text("created_at").notNull(),

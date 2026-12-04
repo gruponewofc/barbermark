@@ -1,6 +1,7 @@
 // API do painel. Exige login (cabeçalhos de usuário da hospedagem).
 // Cada pessoa entra na área dela (dono, recepção, barbeiro ou cliente),
 // só faz o que essa área permite e só recebe os dados que ela pode ver.
+import { CLOSED_SIGNUP, isAdmin } from "../../../lib/auth/platform";
 import { and, eq, gt, inArray } from "drizzle-orm";
 import { z } from "zod";
 import { getDb } from "../../../db";
@@ -20,7 +21,7 @@ import { disconnect as zapiDisconnect, sendText as zapiSendText, setReceivedWebh
 import { addMonth, can, coverage, parsePlanRow, scope, subStatus, type Role, type Viewer } from "../../../lib/crm/access";
 import { canContact, TRIGGERS, type RuleTrigger } from "../../../lib/crm/engine";
 import {
-  accessFor, applyReply, createShop, getSettings, loadDashboard, resetWithDemo, runAutomations, seedDemo, sendCampaign, sendManual, uuid,
+  accessFor, applyReply, rawAccessFor, getSettings, loadDashboard, resetWithDemo, runAutomations, seedDemo, sendCampaign, sendManual, uuid,
 } from "../../../lib/crm/store";
 
 const text = (max: number) => z.string().trim().min(1).max(max);
@@ -143,9 +144,10 @@ function previewAs(real: Viewer, como: unknown, comoId: unknown): Viewer {
 
 async function state(id: Identity, como?: unknown, comoId?: unknown) {
   const db = getDb();
-  const access = await accessFor(db, id);
-  // Conta da equipe sem barbearia: pode criar a sua (vira dono). Cliente sem cadastro: sai.
-  if (!access) return { shop: null, me: id.kind === "equipe" ? { name: id.name, email: id.email } : null };
+  const raw = await rawAccessFor(db, id);
+  const access = raw && (raw.support || !raw.shop.blockedAt) ? raw : null;
+  // Sem barbearia liberada: a tela explica (bloqueada, sem acesso ou administrador).
+  if (!access) return { shop: null, blocked: !!raw, admin: isAdmin(id), me: id.kind === "equipe" ? { name: id.name, email: id.email } : null };
   // Cada abertura do painel também roda o CRM, para nada ficar parado
   // enquanto não houver um agendador externo chamando /api/crm/run.
   await runAutomations(db, access.shop);
@@ -156,7 +158,7 @@ async function state(id: Identity, como?: unknown, comoId?: unknown) {
   // O cliente só fica sabendo se dá para pagar no cartão; a chave nunca sai do servidor.
   const gateway = viewer.role === "dono" ? publicGateway(gw) : null;
   return { ...scope(await loadDashboard(db, access.shop), viewer), realRole: access.viewer.role, whatsapp, gateway, cardEnabled: !!gw,
-    slug: access.shop.slug ?? null, me: id.kind === "equipe" ? { name: id.name, email: id.email, viaChatGPT: id.viaChatGPT } : null };
+    slug: access.shop.slug ?? null, support: access.support ? { shopName: access.shop.name, blocked: !!access.shop.blockedAt } : null, me: id.kind === "equipe" ? { name: id.name, email: id.email, viaChatGPT: id.viaChatGPT } : null };
 }
 
 function failure(error: unknown) {
@@ -199,12 +201,8 @@ export async function POST(req: Request) {
 
   try {
     const db = getDb();
-    if (input.action === "criar_barbearia") {
-      if (id.kind !== "equipe") throw new UserError("Entre com a conta da barbearia para criar uma.");
-      if (await accessFor(db, id)) throw new UserError("Você já está numa barbearia.");
-      await createShop(db, id.userId, input.name);
-      return Response.json(await state(id));
-    }
+    // Barbearia nova só nasce no painel da Barbermark (/admin).
+    if (input.action === "criar_barbearia") return Response.json({ error: CLOSED_SIGNUP }, { status: 403 });
     const access = await accessFor(db, id);
     if (!access) throw new UserError("Cadastre sua barbearia primeiro.");
     const { shop } = access;
