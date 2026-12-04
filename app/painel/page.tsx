@@ -89,7 +89,7 @@ type Dashboard = {
   appointments: Appointment[]; messages: Message[]; campaigns: Campaign[];
   plans: Plan[]; subscriptions: Sub[]; rules: RuleRow[]; members: Member[];
   blocks: Block[]; waitlist: Wait[]; products: Product[]; stockMoves: Move[]; charges: Charge[];
-  viewer: Viewer; realRole: Role; whatsapp?: WaConnection; gateway?: Gateway; cardEnabled?: boolean;
+  viewer: Viewer; realRole: Role; whatsapp?: WaConnection; waServer?: boolean; gateway?: Gateway; cardEnabled?: boolean;
   slug?: string | null; me?: { name: string; email: string; viaChatGPT?: boolean } | null; blocked?: boolean; admin?: boolean;
   support?: { shopName: string; blocked: boolean } | null;
 };
@@ -2199,7 +2199,9 @@ type QrState = { qr?: string; needsPasskey?: boolean; error?: string; tries: num
 
 function WhatsApp({ data, busy, act, say }: Props) {
   const wa = data.whatsapp ?? null;
-  const [editing, setEditing] = useState(!wa);
+  // Com o servidor da Barbermark o dono não digita nada: só aperta Conectar e lê o QR code.
+  const server = !!data.waServer;
+  const [editing, setEditing] = useState(!wa || (server && wa.provider === "zapi" && wa.status !== "conectado") || (server && wa.status === "desconectado"));
   const [qr, setQr] = useState<QrState>({ tries: 0, loading: false });
   const [code, setCode] = useState("");
   const pending = data.messages.filter((m) => m.status === "pendente").length;
@@ -2218,13 +2220,14 @@ function WhatsApp({ data, busy, act, say }: Props) {
     }
   }, [act]);
 
-  // O QR vale 20 segundos: busca um novo a cada 15s, até 3 vezes (recomendação da Z-API).
+  // O QR muda a cada 20 a 40 segundos: busca um novo a cada 15s por uns 2 minutos e depois pede um toque.
   const waiting = !!wa && !connected && !editing;
+  const maxTries = server ? 8 : 3;
   useEffect(() => {
-    if (!waiting || qr.tries >= 3) return;
+    if (!waiting || qr.tries >= maxTries) return;
     const t = setTimeout(fetchQr, qr.tries === 0 && !qr.loading ? 0 : 15_000);
     return () => clearTimeout(t);
-  }, [waiting, qr.tries, qr.loading, fetchQr]);
+  }, [waiting, qr.tries, qr.loading, fetchQr, maxTries]);
 
   const askCode = async (phone: string) => {
     const res = await fetch("/api/whatsapp/conexao", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ phone }) });
@@ -2266,7 +2269,7 @@ function WhatsApp({ data, busy, act, say }: Props) {
             {qr.qr ? <img src={qr.qr.startsWith("data:") ? qr.qr : `data:image/png;base64,${qr.qr}`} alt="QR code para conectar o WhatsApp" width={240} height={240} />
               : <span>{qr.loading ? "Gerando QR code…" : qr.error ?? "Gerando QR code…"}</span>}
           </div>
-          {qr.tries >= 3 ? <button type="button" className="cta" onClick={() => setQr({ tries: 0, loading: false })}>Gerar novo QR code</button>
+          {qr.tries >= maxTries ? <button type="button" className="cta" onClick={() => setQr({ tries: 0, loading: false })}>Gerar novo QR code</button>
             : <p className="pn-sub small">O código muda a cada 15 segundos. Assim que você ler, esta tela muda sozinha.</p>}
           {(qr.needsPasskey || qr.tries >= 1) && <details className="pn-wa-code" open={qr.needsPasskey}>
             <summary>Seu celular não lê o QR? Conecte com código</summary>
@@ -2276,7 +2279,14 @@ function WhatsApp({ data, busy, act, say }: Props) {
             </form>}
             <small>No celular: Aparelhos conectados → Conectar um aparelho → <b>Conectar com número de telefone</b> e digite o código.</small>
           </details>}
-          <button type="button" className="pn-link-btn" onClick={() => setEditing(true)}>Trocar os dados da Z-API</button>
+          {wa?.provider === "zapi" && !server && <button type="button" className="pn-link-btn" onClick={() => setEditing(true)}>Trocar os dados da Z-API</button>}
+        </> : server ? <>
+          <h2><Icon name="qr" size={18} /> Conectar o WhatsApp da barbearia</h2>
+          <p className="pn-sub">Funciona igual ao <b>WhatsApp Web</b>: você lê um QR code com o celular da barbearia e pronto. O número continua funcionando normal no celular.</p>
+          {wa?.status === "desconectado" && <p className="pn-wa-demo">O WhatsApp foi desconectado. As mensagens ficam guardadas na fila e saem quando você conectar de novo.</p>}
+          <button type="button" className="cta" disabled={busy} onClick={async () => {
+            if (await act({ action: "whatsapp_conectar" }, "Pronto! Agora leia o QR code.")) { setEditing(false); setQr({ tries: 0, loading: false }); }
+          }}><Icon name="qr" /> Conectar WhatsApp</button>
         </> : <>
           <h2><Icon name="lock" size={18} /> Dados da sua instância Z-API</h2>
           <p className="pn-sub">Na Z-API, abra sua instância e copie os 3 dados abaixo. Eles ficam guardados só no servidor e não aparecem de novo nesta tela.</p>

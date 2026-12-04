@@ -1,4 +1,4 @@
-// Mensagens que chegam do WhatsApp (webhook "Ao receber" da Z-API).
+// Mensagens que chegam do WhatsApp (Evolution API ou webhook "Ao receber" da Z-API).
 // Funções puras: interpretam o que chegou e o que o cliente quis dizer.
 
 export type Inbound = {
@@ -65,4 +65,72 @@ export function replyIntent(text: string): "confirmar" | "cancelar" | "parar" | 
   if (/^(nao|n|cancelar|cancela|desmarcar|desmarca|nao vou|nao vou poder|nao consigo)\b/.test(t)) return "cancelar";
   if (/^(sim|s|confirmo|confirmado|confirmar|ok|beleza|blz|pode ser|fechado|combinado|to indo|estou indo|vou sim|com certeza|claro)\b/.test(t)) return "confirmar";
   return null;
+}
+
+// ---- Evolution API (servidor de WhatsApp da Barbermark) ----
+
+type EvoMessage = {
+  conversation?: string;
+  extendedTextMessage?: { text?: string };
+  imageMessage?: { caption?: string; mimetype?: string };
+  videoMessage?: { caption?: string; mimetype?: string };
+  audioMessage?: { mimetype?: string };
+  documentMessage?: { caption?: string; mimetype?: string; fileName?: string; title?: string };
+  documentWithCaptionMessage?: { message?: { documentMessage?: { caption?: string; mimetype?: string; fileName?: string; title?: string } } };
+  locationMessage?: { degreesLatitude?: number; degreesLongitude?: number; name?: string; address?: string };
+  base64?: string;
+};
+type EvoWebhook = {
+  event?: string; instance?: string;
+  data?: {
+    key?: { remoteJid?: string; remoteJidAlt?: string; fromMe?: boolean; id?: string };
+    pushName?: string; message?: EvoMessage; messageTimestamp?: number | string;
+    state?: string; wuid?: string;
+  };
+};
+
+export type EvoEvent =
+  | { kind: "message"; msg: Inbound }
+  | { kind: "connection"; state: "open" | "connecting" | "close"; phone: string | null }
+  | null;
+
+const jidPhone = (jid: string) => jid.split("@")[0].split(":")[0].replace(/\D/g, "");
+
+/** Lê o webhook do Evolution: mensagem de cliente ou mudança na conexão. */
+export function parseEvolution(body: unknown): EvoEvent {
+  const b = (body ?? {}) as EvoWebhook;
+  const event = (b.event ?? "").toLowerCase().replace(/_/g, ".");
+  const d = b.data ?? {};
+  if (event === "connection.update") {
+    const state = d.state === "open" || d.state === "connecting" ? d.state : "close";
+    return { kind: "connection", state, phone: d.wuid ? jidPhone(d.wuid) : null };
+  }
+  if (event !== "messages.upsert") return null;
+  const key = d.key ?? {};
+  // Conta nova do WhatsApp usa "@lid" (identificador oculto); o número de verdade vem em remoteJidAlt.
+  const jid = key.remoteJid?.endsWith("@lid") && key.remoteJidAlt ? key.remoteJidAlt : key.remoteJid ?? "";
+  if (key.fromMe || !key.id || !jid.endsWith("@s.whatsapp.net")) return null; // grupos, status, canais e mensagens nossas
+  const phone = jidPhone(jid);
+  if (phone.length < 10) return null;
+  const m = d.message ?? {};
+  const ts = Number(d.messageTimestamp);
+  const at = new Date(Number.isFinite(ts) && ts > 0 ? ts * 1000 : Date.now()).toISOString();
+  const data = (mime: string) => m.base64 ? `data:${mime.split(";")[0]};base64,${m.base64}` : null;
+  let text = m.conversation ?? m.extendedTextMessage?.text ?? "";
+  let attachment: Inbound["attachment"] = null;
+  const doc = m.documentMessage ?? m.documentWithCaptionMessage?.message?.documentMessage;
+  const media = (type: "image" | "audio" | "video" | "document", mime: string, label: string, name?: string) => {
+    const url = data(mime);
+    if (url) attachment = { type, url, mime: mime.split(";")[0], ...(name ? { name } : {}) };
+    else if (!text) text = label; // sem o arquivo (servidor sem base64), fica só o aviso
+  };
+  if (m.imageMessage) { text = m.imageMessage.caption ?? text; media("image", m.imageMessage.mimetype ?? "image/jpeg", "📷 Foto"); }
+  else if (m.audioMessage) media("audio", m.audioMessage.mimetype ?? "audio/ogg", "🎤 Áudio");
+  else if (m.videoMessage) { text = m.videoMessage.caption ?? text; media("video", m.videoMessage.mimetype ?? "video/mp4", "🎬 Vídeo"); }
+  else if (doc) { text = doc.caption ?? text; media("document", doc.mimetype ?? "application/octet-stream", "📎 Arquivo", doc.fileName ?? doc.title); }
+  else if (m.locationMessage && typeof m.locationMessage.degreesLatitude === "number") {
+    attachment = { type: "location", label: m.locationMessage.address || m.locationMessage.name || "Localização", lat: m.locationMessage.degreesLatitude, lng: m.locationMessage.degreesLongitude };
+  }
+  if (!text && !attachment) return null;
+  return { kind: "message", msg: { messageId: key.id, phone, name: (d.pushName ?? "").trim(), at, text: text.slice(0, 4000), attachment } };
 }

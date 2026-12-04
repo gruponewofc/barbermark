@@ -1,11 +1,12 @@
-// Webhook "Ao receber" da Z-API: mensagens que os clientes mandam para o WhatsApp da barbearia.
-// O endereço tem um segredo (?s=) que só a Z-API daquela barbearia conhece.
+// Webhook do WhatsApp: mensagens que os clientes mandam para o WhatsApp da barbearia.
+// Vem do servidor da Barbermark (Evolution API) ou da Z-API, conforme a conexão.
+// O endereço tem um segredo (?s=) que só o servidor daquela barbearia conhece.
 import { env } from "cloudflare:workers";
 import { and, desc, eq, inArray, isNotNull, isNull } from "drizzle-orm";
 import { getDb } from "../../../../db";
 import { appointments, barbershops, clients, crmMessages, whatsappConnections } from "../../../../db/schema";
 import { applyReply, sendManual, uuid } from "../../../../lib/crm/store";
-import { localPhone, parseZapiReceived, replyIntent, samePhone } from "../../../../lib/whatsapp/inbound";
+import { localPhone, parseEvolution, parseZapiReceived, replyIntent, samePhone, type Inbound } from "../../../../lib/whatsapp/inbound";
 
 const ANSWER = {
   confirmar: "Fechado, horário confirmado ✅ Te esperamos!",
@@ -13,17 +14,23 @@ const ANSWER = {
   parar: "Pronto, você não recebe mais mensagens automáticas. Para marcar horário, é só chamar aqui.",
 };
 
-/** Guarda a mídia no R2 da barbearia (os links da Z-API expiram). */
+/** Guarda a mídia no R2 da barbearia (os links da Z-API expiram; o Evolution manda em base64). */
 async function keep(shopId: string, url: string, name: string, mime: string) {
-  if (!env.BUCKET) return url;
+  const inline = url.startsWith("data:");
+  if (!env.BUCKET) return inline ? "" : url;
   try {
-    const res = await fetch(url, { signal: AbortSignal.timeout(15_000) });
-    if (!res.ok || !res.body) return url;
+    let content: ReadableStream | Uint8Array;
+    if (inline) content = Uint8Array.from(atob(url.slice(url.indexOf(",") + 1)), (ch) => ch.charCodeAt(0));
+    else {
+      const res = await fetch(url, { signal: AbortSignal.timeout(15_000) });
+      if (!res.ok || !res.body) return url;
+      content = res.body;
+    }
     const key = `${shopId}/wa-${uuid()}-${name.replace(/[^\w.-]+/g, "_").slice(-60)}`;
-    await env.BUCKET.put(key, res.body, { httpMetadata: { contentType: mime } });
+    await env.BUCKET.put(key, content, { httpMetadata: { contentType: mime } });
     return `/api/painel/arquivo?k=${encodeURIComponent(key)}`;
   } catch {
-    return url;
+    return inline ? "" : url;
   }
 }
 
@@ -34,8 +41,22 @@ export async function POST(req: Request) {
   const [conn] = await db.select().from(whatsappConnections).where(eq(whatsappConnections.webhookSecret, secret)).limit(1);
   if (!conn) return new Response("Não encontrado.", { status: 404 });
   const body = await req.json().catch(() => null);
-  const msg = parseZapiReceived(body);
-  // Sempre 200 para a Z-API não ficar reenviando o que não é conversa com cliente.
+  let msg: Inbound | null;
+  if (conn.provider === "evolution") {
+    const ev = parseEvolution(body);
+    if (ev?.kind === "connection") {
+      // O celular conectou (leu o QR code) ou caiu: o painel mostra na hora.
+      const now = new Date().toISOString();
+      const status = ev.state === "open" ? "conectado" : ev.state === "close" && conn.status === "conectado" ? "desconectado" : conn.status;
+      await db.update(whatsappConnections).set({
+        status, updatedAt: now, ...(ev.phone ? { phone: ev.phone } : {}),
+        ...(status === "conectado" ? { lastError: null, ...(conn.status !== "conectado" ? { connectedAt: now } : {}) } : {}),
+      }).where(eq(whatsappConnections.shopId, conn.shopId));
+      return Response.json({ ok: true });
+    }
+    msg = ev?.kind === "message" ? ev.msg : null;
+  } else msg = parseZapiReceived(body);
+  // Sempre 200 para o servidor não ficar reenviando o que não é conversa com cliente.
   if (!msg) return Response.json({ ok: true, ignored: true });
   const shopId = conn.shopId;
   const [shop] = await db.select().from(barbershops).where(eq(barbershops.id, shopId)).limit(1);
@@ -56,11 +77,12 @@ export async function POST(req: Request) {
     else {
       const a = msg.attachment;
       const name = a.name ?? `${a.type}.${a.mime.split("/")[1]?.split(";")[0] ?? "bin"}`;
-      attachment = JSON.stringify({ type: a.type, url: await keep(shopId, a.url, name, a.mime), name, size: 0, mime: a.mime });
+      const url = await keep(shopId, a.url, name, a.mime);
+      attachment = url ? JSON.stringify({ type: a.type, url, name, size: 0, mime: a.mime }) : null;
     }
   }
   const inserted = await db.insert(crmMessages).values({
-    id: uuid(), shopId, clientId: client.id, kind: "cliente", dedupeKey: `wa:${msg.messageId}`, body: msg.text, attachment,
+    id: uuid(), shopId, clientId: client.id, kind: "cliente", dedupeKey: `wa:${msg.messageId}`, body: msg.text || (msg.attachment && !attachment ? "📎 Arquivo" : ""), attachment,
     channel: "whatsapp", status: "recebida", sentAt: msg.at, providerMessageId: msg.messageId,
   }).onConflictDoNothing().returning({ id: crmMessages.id });
   if (!inserted.length) return Response.json({ ok: true, duplicate: true });

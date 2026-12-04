@@ -11,8 +11,8 @@ import { AuthError, fail, isLocal, ok, readJson, str } from "../../../../lib/aut
 import { createSession } from "../../../../lib/auth/session";
 import { uuid } from "../../../../lib/crm/store";
 import { samePhone } from "../../../../lib/whatsapp/inbound";
-import { credentials, getConnection } from "../../../../lib/whatsapp/service";
-import { sendText } from "../../../../lib/whatsapp/zapi";
+import { waSendText } from "../../../../lib/whatsapp/provider";
+import { getConnection } from "../../../../lib/whatsapp/service";
 
 const MIN = 60_000;
 
@@ -68,7 +68,7 @@ export async function POST(req: Request) {
       const conn = await getConnection(db, shop.id);
       if (conn?.status === "conectado") {
         try {
-          await sendText(credentials(conn), phone, `${code} é o seu código para entrar no app da ${shop.name}. Ele vale por 10 minutos. Não passe para ninguém.`);
+          await waSendText(conn, phone, `${code} é o seu código para entrar no app da ${shop.name}. Ele vale por 10 minutos. Não passe para ninguém.`);
         } catch {
           throw new AuthError("Não conseguimos mandar o código agora. Tente de novo em instantes.", 502);
         }

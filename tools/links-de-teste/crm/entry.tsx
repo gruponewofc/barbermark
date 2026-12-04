@@ -188,7 +188,7 @@ async function state(db: Db, viewer: Viewer, realRole: Role = "dono", me: { name
   const whatsapp = wa && (viewer.role === "dono" || viewer.role === "recepcao") ? { provider: "simulado", instanceId: "teste…", status: String(wa.status), phone: (wa.phone as string) ?? null, lastError: null, connectedAt: (wa.connectedAt as string) ?? null } : null;
   const gw = (await db.doc("crm/gateway").get()).data() ?? null;
   const gateway = gw && viewer.role === "dono" ? { provider: "simulado", env: String(gw.env), webhookOk: true, lastError: null, keyEnd: String(gw.keyEnd) } : null;
-  return { ...scope(dashboard(d) as unknown as Parameters<typeof scope>[0], viewer), realRole, whatsapp, gateway, cardEnabled: !!gw,
+  return { ...scope(dashboard(d) as unknown as Parameters<typeof scope>[0], viewer), realRole, whatsapp, waServer: viewer.role === "dono", gateway, cardEnabled: !!gw,
     slug: slugify(d.shop.name), me };
 }
 
@@ -590,9 +590,11 @@ async function handle(db: Db, body: Record<string, unknown>, viewer: Viewer) {
     }
     case "cancelar_cobranca":
       return db.collection("charges").doc(String(body.chargeId)).update({ status: "cancelado" });
-    // WhatsApp: no link de teste a conexão é simulada (a página não fala com a Z-API).
+    // WhatsApp: no link de teste a conexão é simulada (a página não fala com o servidor de WhatsApp).
     case "whatsapp_salvar":
       text(body.instanceId, 120, "ID da instância");
+      return db.doc("crm/whatsapp").set({ status: "aguardando", polls: 0, phone: null, connectedAt: null });
+    case "whatsapp_conectar":
       return db.doc("crm/whatsapp").set({ status: "aguardando", polls: 0, phone: null, connectedAt: null });
     case "whatsapp_status":
     case "whatsapp_reenviar":

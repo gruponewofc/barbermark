@@ -16,8 +16,10 @@ import { identify, type Identity } from "../../../lib/auth/session";
 import { cancelSubscription, checkKey, createCardSubscription, createCustomer, createWebhook, onlyDigits, openInvoiceUrl, validCpf } from "../../../lib/payments/asaas";
 import { gatewayConfig, getGateway, publicGateway } from "../../../lib/payments/gateway";
 import { cardLinkMessage, counterReminder, receiptMessage, renewAfterPayment, type PayMethod } from "../../../lib/crm/billing";
-import { dispatchPending, getConnection, publicConnection, refreshStatus } from "../../../lib/whatsapp/service";
-import { disconnect as zapiDisconnect, sendText as zapiSendText, setReceivedWebhook } from "../../../lib/whatsapp/zapi";
+import { connectEvolution, dispatchPending, getConnection, publicConnection, refreshStatus } from "../../../lib/whatsapp/service";
+import { enabled as waServerReady } from "../../../lib/whatsapp/evolution";
+import { waDisconnect, waSendText } from "../../../lib/whatsapp/provider";
+import { setReceivedWebhook } from "../../../lib/whatsapp/zapi";
 import { addMonth, can, coverage, parsePlanRow, scope, subStatus, type Role, type Viewer } from "../../../lib/crm/access";
 import { canContact, TRIGGERS, type RuleTrigger } from "../../../lib/crm/engine";
 import {
@@ -72,7 +74,7 @@ const actions = z.discriminatedUnion("action", [
   z.object({ action: z.enum(["simular_pagamento", "cancelar_cobranca"]), chargeId: id }),
   z.object({ action: z.literal("gerar_cobranca"), subscriptionId: id }),
   z.object({ action: z.literal("whatsapp_salvar"), instanceId: text(120), token: text(200), clientToken: text(200) }),
-  z.object({ action: z.enum(["whatsapp_status", "whatsapp_desconectar", "whatsapp_reenviar"]) }),
+  z.object({ action: z.enum(["whatsapp_conectar", "whatsapp_status", "whatsapp_desconectar", "whatsapp_reenviar"]) }),
   z.object({ action: z.literal("whatsapp_teste"), phone }),
   z.object({ action: z.literal("criar_barbearia"), name: text(80) }),
   z.object({ action: z.literal("dados_exemplo") }),
@@ -157,7 +159,8 @@ async function state(id: Identity, como?: unknown, comoId?: unknown) {
   const gw = await getGateway(db, access.shop.id);
   // O cliente só fica sabendo se dá para pagar no cartão; a chave nunca sai do servidor.
   const gateway = viewer.role === "dono" ? publicGateway(gw) : null;
-  return { ...scope(await loadDashboard(db, access.shop), viewer), realRole: access.viewer.role, whatsapp, gateway, cardEnabled: !!gw,
+  // waServer: a Barbermark tem o servidor de WhatsApp próprio; aí o dono só lê o QR code.
+  return { ...scope(await loadDashboard(db, access.shop), viewer), realRole: access.viewer.role, whatsapp, waServer: viewer.role === "dono" && waServerReady(), gateway, cardEnabled: !!gw,
     slug: access.shop.slug ?? null, support: access.support ? { shopName: access.shop.name, blocked: !!access.shop.blockedAt } : null, me: id.kind === "equipe" ? { name: id.name, email: id.email, viaChatGPT: id.viaChatGPT } : null };
 }
 
@@ -661,9 +664,9 @@ export async function POST(req: Request) {
       case "whatsapp_salvar": {
         const current = await getConnection(db, shop.id);
         const webhookSecret = current?.webhookSecret ?? (uuid() + uuid()).replace(/-/g, "");
-        const values = { instanceId: input.instanceId, token: input.token, clientToken: input.clientToken, status: "aguardando", lastError: null, updatedAt: nowIso };
+        const values = { provider: "zapi", instanceId: input.instanceId, token: input.token, clientToken: input.clientToken, status: "aguardando", lastError: null, updatedAt: nowIso };
         if (current) await db.update(whatsappConnections).set(values).where(eq(whatsappConnections.shopId, shop.id));
-        else await db.insert(whatsappConnections).values({ shopId: shop.id, provider: "zapi", webhookSecret, ...values });
+        else await db.insert(whatsappConnections).values({ shopId: shop.id, webhookSecret, ...values });
         // Diz à Z-API para onde mandar as mensagens que chegarem.
         try {
           await setReceivedWebhook({ instanceId: input.instanceId, token: input.token, clientToken: input.clientToken }, `${new URL(req.url).origin}/api/whatsapp/webhook?s=${webhookSecret}`);
@@ -673,6 +676,14 @@ export async function POST(req: Request) {
         await refreshStatus(db, shop.id);
         break;
       }
+      case "whatsapp_conectar":
+        try {
+          await connectEvolution(db, shop.id, new URL(req.url).origin);
+        } catch (e) {
+          throw new UserError(e instanceof Error ? e.message : "Não foi possível falar com o servidor de WhatsApp.");
+        }
+        await refreshStatus(db, shop.id);
+        break;
       case "whatsapp_status":
         await refreshStatus(db, shop.id);
         break;
@@ -683,7 +694,7 @@ export async function POST(req: Request) {
       case "whatsapp_desconectar": {
         const conn = await getConnection(db, shop.id);
         if (conn) {
-          try { await zapiDisconnect({ instanceId: conn.instanceId, token: conn.token, clientToken: conn.clientToken }); } catch { /* já estava desconectado */ }
+          try { await waDisconnect(conn); } catch { /* já estava desconectado */ }
           await db.update(whatsappConnections).set({ status: "desconectado", updatedAt: nowIso }).where(eq(whatsappConnections.shopId, shop.id));
         }
         break;
@@ -692,7 +703,7 @@ export async function POST(req: Request) {
         const conn = await getConnection(db, shop.id);
         if (conn?.status !== "conectado") throw new UserError("Conecte o WhatsApp antes de testar.");
         try {
-          await zapiSendText({ instanceId: conn.instanceId, token: conn.token, clientToken: conn.clientToken }, input.phone, `✅ Teste do Barbermark: o WhatsApp da ${shop.name} está conectado.`);
+          await waSendText(conn, input.phone, `✅ Teste do Barbermark: o WhatsApp da ${shop.name} está conectado.`);
         } catch (e) {
           throw new UserError(e instanceof Error ? e.message : "Não foi possível enviar o teste.");
         }
