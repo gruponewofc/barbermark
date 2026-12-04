@@ -4,8 +4,8 @@
 // POST { t, nome?, senha }                                        → aceita e entra
 import { and, eq, isNull } from "drizzle-orm";
 import { getDb } from "../../../../db";
-import { barbershops, invites, members, professionals, users } from "../../../../db/schema";
-import { hashPassword, passwordProblem, randomToken, sha256, verifyPassword } from "../../../../lib/auth/crypto";
+import { barbershops, invites, members, professionals, sessions, users } from "../../../../db/schema";
+import { hashPassword, passwordProblem, randomToken, sha256 } from "../../../../lib/auth/crypto";
 import { AuthError, fail, ok, readJson, str } from "../../../../lib/auth/http";
 import { createSession, identify } from "../../../../lib/auth/session";
 import { accessFor, getShopForUser, uuid } from "../../../../lib/crm/store";
@@ -78,23 +78,27 @@ export async function POST(req: Request) {
     const inv = await findInvite(str(body.t, 80));
     if (!inv) throw new AuthError("Esse convite não vale mais. Peça um novo para o dono da barbearia.", 404);
     const senha = typeof body.senha === "string" ? body.senha.slice(0, 200) : "";
+    const weak = passwordProblem(senha);
+    if (weak) throw new AuthError(weak);
     let [u] = await db.select().from(users).where(eq(users.email, inv.email)).limit(1);
     if (u) {
-      if (!(await verifyPassword(senha, u.passwordHash))) throw new AuthError("Senha incorreta para esse e-mail.", 401);
+      // Cada conta fica numa barbearia só: evita o barbeiro cair no painel errado
+      // e impede que um dono troque a senha de alguém de outra barbearia.
+      const own = await getShopForUser(db, u.id);
+      const [m] = await db.select().from(members).where(eq(members.userId, u.id)).limit(1);
+      const [p] = await db.select().from(professionals).where(and(eq(professionals.userId, u.id), isNull(professionals.removedAt))).limit(1);
+      if (own || [m?.shopId, p?.shopId].some((s) => s && s !== inv.shopId)) {
+        throw new AuthError("Esse e-mail já tem acesso a outra barbearia. Peça para o dono usar outro e-mail.", 409);
+      }
+      // Link novo do dono = senha nova (é assim que a equipe recupera a senha esquecida).
+      await db.update(users).set({ passwordHash: await hashPassword(senha) }).where(eq(users.id, u.id));
+      await db.delete(sessions).where(eq(sessions.userId, u.id));
     } else {
-      const weak = passwordProblem(senha);
-      if (weak) throw new AuthError(weak);
       const ref = await refFor(inv.role, inv.shopId, inv.refId);
       const id = uuid();
       await db.insert(users).values({ id, email: inv.email, name: str(body.nome, 80) || ref?.name || inv.email, passwordHash: await hashPassword(senha), createdAt: new Date().toISOString() });
       [u] = await db.select().from(users).where(eq(users.id, id)).limit(1);
     }
-    // Cada conta fica numa barbearia só: evita o barbeiro cair no painel errado.
-    const own = await getShopForUser(db, u.id);
-    const [m] = await db.select().from(members).where(eq(members.userId, u.id)).limit(1);
-    const [p] = await db.select().from(professionals).where(and(eq(professionals.userId, u.id), isNull(professionals.removedAt))).limit(1);
-    const elsewhere = [own?.id, m?.shopId, p?.shopId].some((s) => s && s !== inv.shopId);
-    if (elsewhere || (own && own.id === inv.shopId)) throw new AuthError("Esse e-mail já tem acesso a outra barbearia. Peça para o dono usar outro e-mail.", 409);
     if (inv.role === "recepcao") await db.update(members).set({ userId: u.id }).where(and(eq(members.id, inv.refId), eq(members.shopId, inv.shopId)));
     else await db.update(professionals).set({ userId: u.id }).where(and(eq(professionals.id, inv.refId), eq(professionals.shopId, inv.shopId)));
     await db.update(invites).set({ usedAt: new Date().toISOString() }).where(eq(invites.id, inv.id));

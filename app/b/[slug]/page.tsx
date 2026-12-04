@@ -4,13 +4,14 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { Icon } from "../../effects";
+import { go, lastSegment } from "../../entrar/nav";
 import { AuthShell, ErrorLine, formValue, post, useSubmit } from "../../entrar/auth-ui";
 
 type Shop = { name: string; slug: string; ready: boolean };
 
 export default function AppCliente() {
   // Lido da URL só no navegador (não aparece na tela, então não muda a hidratação).
-  const [slug] = useState(() => typeof location === "undefined" ? "" : location.pathname.split("/").filter(Boolean).pop() ?? "");
+  const [slug] = useState(() => typeof location === "undefined" ? "" : lastSegment());
   const [shop, setShop] = useState<Shop | null>(null);
   const [bad, setBad] = useState("");
   const [phone, setPhone] = useState("");
@@ -50,11 +51,11 @@ export default function AppCliente() {
         </> : <>
           <div><span className="eyebrow">{shop.name}</span><h1>Digite o código</h1></div>
           <p>Mandamos um código de 6 dígitos para o seu WhatsApp. Ele vale por 10 minutos.</p>
-          {devCode && <p className="au-ok">Teste local (sem WhatsApp conectado): o código é <b>{devCode}</b></p>}
+          {devCode && <p className="au-ok">Modo de teste (o WhatsApp ainda não manda de verdade): o código é <b>{devCode}</b></p>}
           <form className="pn-form" onSubmit={(e) => {
             e.preventDefault();
             const codigo = formValue(e, "codigo"), nome = formValue(e, "nome"), aceita = new FormData(e.currentTarget).get("aceita") === "on";
-            run(async () => { await post("/api/auth/cliente", { acao: "confirmar", b: slug, telefone: phone, codigo, nome, aceita }); location.href = "/painel"; });
+            run(async () => { await post("/api/auth/cliente", { acao: "confirmar", b: slug, telefone: phone, codigo, nome, aceita }); go("/painel"); });
           }}>
             <label>Código<input name="codigo" className="au-code" required inputMode="numeric" autoComplete="one-time-code" maxLength={6} pattern="\d{6}" /></label>
             {novo && <>

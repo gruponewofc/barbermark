@@ -615,3 +615,5 @@ a.mini{display:inline-flex;align-items:center;gap:6px;text-decoration:none}
 .pn-viewas-out{display:none;margin-left:auto}
 .pn-viewas-out .pn-logout{min-height:32px;padding:0 12px}
 @media (max-width:860px){.pn-viewas-out{display:block}}
+.cl-head-r{display:flex;align-items:center;gap:12px}
+.cl-head-r .pn-logout{min-height:32px;padding:0 10px;font-size:12px}

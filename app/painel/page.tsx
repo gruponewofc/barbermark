@@ -1,5 +1,6 @@
 "use client";
 
+import { appUrl, go } from "../entrar/nav";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -238,8 +239,8 @@ export default function Painel() {
     return <Shell><section className="pn-card pn-narrow glow">
       <span className="eyebrow">Painel da barbearia</span>
       <h1>Entre para abrir sua agenda e o CRM.</h1>
-      <a className="cta" href="/entrar">Entrar</a>
-      <p className="pn-sub">Primeira vez? <a className="au-link" href="/criar-conta">Crie a conta da sua barbearia</a>.</p>
+      <Link className="cta" href="/entrar">Entrar</Link>
+      <p className="pn-sub">Primeira vez? <Link className="au-link" href="/criar-conta">Crie a conta da sua barbearia</Link>.</p>
     </section></Shell>;
   }
   if (status === "erro" || !data) return <Shell><p className="pn-alert">{error}</p></Shell>;
@@ -259,18 +260,20 @@ export default function Painel() {
   const props = { data, busy, act, now, openChat, setView, say };
   const role = data.viewer?.role ?? "dono";
   const viewAs = data.realRole === "dono" ? <ViewAs roster={roster} como={como} onChange={switchTo} /> : null;
-  if (role === "cliente") return <Shell>{viewAs}<ClientApp {...props} />{!viewAs && <div className="pn-logout-float"><Logout /></div>}<Toast toast={toast} /></Shell>;
+  if (role === "cliente") return <Shell>{viewAs}<ClientApp {...props} showLogout={!viewAs} /><Toast toast={toast} /></Shell>;
   const views = VIEWS.filter((v) => v.roles.includes(role));
   const shown = views.some((v) => v.id === view) ? view : "inicio";
   const replies = data.messages.filter((m) => (m.reply && m.repliedAt && now - Date.parse(m.repliedAt) < DAY) || (m.kind === "cliente" && now - Date.parse(m.sentAt) < DAY)).length;
   const me = role === "barbeiro" ? data.professionals.find((p) => p.id === data.viewer.professionalId) : null;
+  // Recepção: mostra o nome de quem entrou (o dono vê o nome da barbearia).
+  const who = role === "recepcao" && data.realRole === "recepcao" && data.me ? data.me.name : null;
 
   return <Shell>
     {viewAs}
     <div className={"pn-app" + (viewAs ? " with-viewas" : "")}>
       <aside className="pn-side">
         <Link href="/" className="pn-logo"><img src="/logo-green.png" alt="Barbermark" width={138} /></Link>
-        <div className="pn-shop"><span className="avatar">{initials(me?.name ?? data.shop.name)}</span><div><b>{me ? me.name : data.shop.name}</b><small><i className="live-dot" /> {role === "dono" ? (data.whatsapp?.status === "conectado" ? (data.whatsapp.provider === "simulado" ? "WhatsApp (simulação)" : "WhatsApp conectado") : "WhatsApp: modo de teste") : `Área: ${ROLE_LABEL[role]}`}</small></div></div>
+        <div className="pn-shop"><span className="avatar">{initials(me?.name ?? who ?? data.shop.name)}</span><div><b>{me ? me.name : who ?? data.shop.name}</b><small><i className="live-dot" /> {role === "dono" ? (data.whatsapp?.status === "conectado" ? (data.whatsapp.provider === "simulado" ? "WhatsApp (simulação)" : "WhatsApp conectado") : "WhatsApp: modo de teste") : `Área: ${ROLE_LABEL[role]}`}</small></div></div>
         <nav aria-label="Seções do painel">
           {views.map((v) => <button key={v.id} type="button" className={shown === v.id ? "on" : ""} aria-current={shown === v.id ? "page" : undefined} onClick={() => setView(v.id)}>
             <Icon name={v.icon} size={18} /><span className="long">{v.label}</span><span className="short">{v.short}</span>{v.id === "conversas" && replies > 0 && <em>{replies}</em>}
@@ -307,16 +310,18 @@ function Logout() {
   return <button type="button" className="pn-logout" disabled={busy} onClick={async () => {
     setBusy(true);
     const res = await fetch("/api/auth/equipe", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ acao: "sair" }) }).catch(() => null);
-    if (res && res.status === 501) { setBusy(false); return; } // link de teste: não tem login
-    location.href = "/entrar";
+    if (!res?.ok) { setBusy(false); return; }
+    go("/entrar");
   }}><Icon name="lock" /> {busy ? "Saindo…" : "Sair"}</button>;
 }
 
 /** Gera o link de convite (7 dias) e oferece copiar ou mandar pelo WhatsApp. */
-function InviteLink({ role, refId, name, email, linked, say }: { role: "recepcao" | "barbeiro"; refId: string; name: string; email?: string | null; linked: boolean; say: Props["say"] }) {
+function InviteLink({ role, refId, name, email, linked, say, onAddEmail }: { role: "recepcao" | "barbeiro"; refId: string; name: string; email?: string | null; linked: boolean; say: Props["say"]; onAddEmail?: () => void }) {
   const [link, setLink] = useState("");
   const [busy, setBusy] = useState(false);
-  if (!email) return <small className="pn-muted">Cadastre o e-mail para mandar o acesso</small>;
+  if (!email) return onAddEmail
+    ? <button type="button" className="mini" onClick={onAddEmail}><Icon name="edit" /> Cadastrar e-mail para dar acesso</button>
+    : <small className="pn-muted">Cadastre o e-mail para mandar o acesso</small>;
   const make = async () => {
     setBusy(true);
     try {
@@ -339,7 +344,7 @@ function AccessBadge({ linked }: { linked: boolean }) {
 }
 
 function ClientAppLink({ slug, say }: { slug: string; say: Props["say"] }) {
-  const url = `${typeof location === "undefined" ? "" : location.origin}/b/${slug}`;
+  const url = appUrl(`/b/${slug}`);
   const text = `Agora dá para marcar seu horário pelo nosso app, é só entrar com o seu WhatsApp: ${url}`;
   return <section className="pn-card glow">
     <div className="pn-card-head"><div><small>Para os clientes</small><strong>App da barbearia</strong></div></div>
@@ -348,7 +353,7 @@ function ClientAppLink({ slug, say }: { slug: string; say: Props["say"] }) {
       <span className="pn-actions">
         <button type="button" className="mini" onClick={() => { navigator.clipboard?.writeText(url).then(() => say("Link copiado.")).catch(() => say("Copie o link: " + url)); }}><Icon name="copy" /> Copiar</button>
         <a className="mini" href={`https://wa.me/?text=${encodeURIComponent(text)}`} target="_blank" rel="noreferrer"><Icon name="chat" /> Divulgar</a>
-        <a className="mini" href={`/b/${slug}`} target="_blank" rel="noreferrer"><Icon name="eye" /> Abrir</a>
+        <Link className="mini" href={`/b/${slug}`}><Icon name="eye" /> Ver como o cliente entra</Link>
       </span>
     </div>
   </section>;
@@ -1192,7 +1197,7 @@ function Cadastros({ data, busy, act, say }: Props) {
         <ul className="pn-services">{team.map((p) => {
           const done = data.appointments.filter((a) => a.professionalId === p.id && a.status === "concluido").length;
           return <li key={p.id}><span className="avatar sm">{initials(p.name)}</span><div className="pn-person"><b>{p.name}</b><small>{done} atendimentos · comissão {p.commissionPct ?? 40}%{p.email ? ` · ${p.email}` : ""}</small>
-              <span className="pn-access-row"><AccessBadge linked={!!p.userId} /><InviteLink role="barbeiro" refId={p.id} name={p.name} email={p.email} linked={!!p.userId} say={say} /></span></div>
+              <span className="pn-access-row"><AccessBadge linked={!!p.userId} /><InviteLink role="barbeiro" refId={p.id} name={p.name} email={p.email} linked={!!p.userId} say={say} onAddEmail={() => setPro(p)} /></span></div>
             <button type="button" className="pn-icon-btn sm" aria-label={`Expediente de ${p.name}`} title="Expediente" onClick={() => setHoursOf(p)}><Icon name="clock" /></button>
             <button type="button" className="pn-icon-btn sm" aria-label={`Editar ${p.name}`} title="Comissão e login" onClick={() => setPro(p)}><Icon name="edit" /></button>
             {confirm === p.id
@@ -1557,8 +1562,8 @@ function Financeiro({ data, now }: Props) {
 // Área do cliente (celular primeiro)
 // ---------------------------------------------------------------------------
 type ClientTab = "inicio" | "marcar" | "horarios" | "planos" | "conversa";
-function ClientApp(props: Props) {
-  const { data, now, busy, act } = props;
+function ClientApp(props: Props & { showLogout?: boolean }) {
+  const { data, now, busy, act, showLogout } = props;
   const [tab, setTab] = useState<ClientTab>("inicio");
   const [joining, setJoining] = useState<Plan | null>(null);
   const me = data.clients[0];
@@ -1576,7 +1581,7 @@ function ClientApp(props: Props) {
   return <div className="cl-app">
     <header className="cl-head">
       <img src="/logo-green.png" alt="Barbermark" width={120} />
-      <span>{data.shop!.name}</span>
+      <span className="cl-head-r">{data.shop!.name}{showLogout && <Logout />}</span>
     </header>
     <main className={"cl-main" + (tab === "conversa" ? " fixed" : "")} key={tab}>
       {tab === "inicio" && <>

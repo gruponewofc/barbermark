@@ -17,10 +17,14 @@
 .au-foot{text-align:center;color:var(--sub);font-size:13.5px}
 .au-foot a,.au-link{color:var(--green);font-weight:700}
 .au-code{font:800 28px/1 ui-monospace,monospace;letter-spacing:.35em;text-align:center}
-.au-who{display:grid;gap:10px}
+.au-who{display:grid;gap:10px;margin:0;padding:0;list-style:none}
 .au-who li{display:flex;gap:10px;align-items:flex-start;color:var(--sub);font-size:13.5px}
 .au-who svg{flex:none;margin-top:2px;color:var(--green)}
 .au-who b{color:var(--ink)}
 .au-search{display:grid;gap:8px}
 .au-search a{display:flex;justify-content:space-between;align-items:center;padding:12px 14px;border-radius:12px;border:1px solid #2b3823;background:#0f140d;color:var(--ink);font-weight:700}
 .au-search a:hover{border-color:var(--green)}
+.au-forgot{border:1px solid #232a20;border-radius:12px;padding:10px 14px;background:#0f140d}
+.au-forgot summary{cursor:pointer;color:var(--green);font-weight:700;font-size:13.5px}
+.au-forgot p{margin-top:8px;font-size:13px}
+.au-forgot b{color:var(--ink)}

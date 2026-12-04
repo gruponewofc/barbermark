@@ -5,6 +5,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { Icon } from "../effects";
+import { go } from "./nav";
 import { AuthShell, ErrorLine, formValue, PasswordInput, post, useSubmit } from "./auth-ui";
 
 type Found = { name: string; slug: string };
@@ -36,13 +37,17 @@ export default function Entrar() {
       <form className="pn-form" onSubmit={(e) => {
         e.preventDefault();
         const email = formValue(e, "email"), senha = formValue(e, "senha");
-        run(async () => { await post("/api/auth/equipe", { acao: "entrar", email, senha }); location.href = "/painel"; });
+        run(async () => { await post("/api/auth/equipe", { acao: "entrar", email, senha }); go("/painel"); });
       }}>
         <label>E-mail<input name="email" type="email" required autoComplete="email" inputMode="email" /></label>
         <PasswordInput />
         <ErrorLine text={error} />
         <button className="cta" disabled={busy}>{busy ? "Entrando…" : "Entrar"}</button>
       </form>
+      <details className="au-forgot"><summary>Esqueci minha senha</summary>
+        <p><b>Recepção e barbeiros:</b> peça para o dono tocar em <b>Novo link de acesso</b> no seu nome (em Serviços e equipe). Pelo link você cria uma senha nova.</p>
+        <p><b>Dono:</b> fale com o suporte da Barbermark pelo WhatsApp para recuperar o acesso.</p>
+      </details>
       <ul className="au-who">
         <li><Icon name="check" /><span><b>Dono:</b> crie a conta da barbearia uma vez e entre sempre com o seu e-mail.</span></li>
         <li><Icon name="check" /><span><b>Recepção e barbeiros:</b> o dono manda um link de convite. Você cria a senha por ele e depois entra aqui.</span></li>
