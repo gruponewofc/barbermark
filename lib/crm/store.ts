@@ -8,7 +8,7 @@ import {
 } from "../../db/schema";
 import { createCharge, type ProviderName } from "../payments";
 import { dispatchPending, getConnection } from "../whatsapp/service";
-import { planCharges } from "./billing";
+import { counterReminder, planCharges } from "./billing";
 import { longDayLabel, waitlistMatches, waitlistMessage, type Block } from "./schedule";
 import { parsePlanRow, subStatus, type Viewer } from "./access";
 import { buildDemo } from "./demo";
@@ -168,10 +168,21 @@ async function billPlans(db: Db, shop: Shop, settings: Settings & { billingDaysB
     db.select().from(charges).where(eq(charges.shopId, shop.id)),
   ]);
   const out: PlannedMessage[] = [];
-  for (const c of planCharges(subs, planRows, chargeRows, now.getTime(), settings.billingDaysBefore)) {
+  // No cartão o Asaas cobra sozinho; aqui ficam só os planos pagos no balcão.
+  const counterSubs = subs.filter((x) => x.payMode !== "cartao");
+  for (const c of planCharges(counterSubs, planRows, chargeRows, now.getTime(), settings.billingDaysBefore)) {
     const client = input.clients.find((x) => x.id === c.clientId);
     if (!client) continue;
     const id = uuid();
+    if (settings.billingProvider === "simulado" || settings.billingProvider === "balcao") {
+      // Pago no balcão: registra a cobrança em aberto e lembra o cliente, sem Pix de gateway.
+      await db.insert(charges).values({ id, shopId: shop.id, clientId: client.id, subscriptionId: c.subscriptionId, amountCents: c.amountCents, description: c.description,
+        status: "pendente", dueAt: c.dueAt, provider: "balcao", createdAt: now.toISOString() });
+      if (!canContact(client)) continue;
+      const planName = c.description.split(" · ")[0];
+      out.push({ kind: "cobranca", clientId: client.id, dedupeKey: `cobranca:${id}`, body: counterReminder(client.name.split(" ")[0], planName, c.amountCents, c.dueAt, shop.name) });
+      continue;
+    }
     const created = await createCharge(settings.billingProvider as ProviderName, { id, amountCents: c.amountCents, description: c.description, dueAt: c.dueAt, customer: { name: client.name, phone: client.phone } });
     await db.insert(charges).values({ id, shopId: shop.id, clientId: client.id, subscriptionId: c.subscriptionId, amountCents: c.amountCents, description: c.description,
       status: "pendente", dueAt: c.dueAt, provider: settings.billingProvider, providerId: created.providerId, pixCode: created.pixCode, payUrl: created.payUrl, createdAt: now.toISOString() });
@@ -273,8 +284,9 @@ export async function loadDashboard(db: Db, shop: Shop, now = new Date()) {
   const clientsView = clientRows.map((c) => {
     const visits = appts.filter((a) => a.clientId === c.id && a.status === "concluido");
     const info = returnInfo(c, appts as Appointment[], settings, now);
+    const { gatewayCustomerId: _gw, ...safe } = c;
     return {
-      ...c,
+      ...safe,
       visits: visits.length,
       lastVisit: visits[visits.length - 1]?.startsAt ?? null,
       intervalDays: info?.intervalDays ?? null,

@@ -7,7 +7,7 @@ import type { FormEvent, ReactNode } from "react";
 import { Effects, Icon, type IconName } from "../effects";
 import { canContact, render, segmentClients, TRIGGERS, type Appointment as EngineAppointment, type RuleTrigger, type Segment } from "../../lib/crm/engine";
 import { coverage, planLimit, planUsage, subStatus, PAYMENT_LABEL, ROLE_LABEL, type PaymentMethod, type Role } from "../../lib/crm/access";
-import { chargeStatus } from "../../lib/crm/billing";
+import { chargeStatus, METHOD_TO_CASH, PAY_METHOD_LABEL, type PayMethod } from "../../lib/crm/billing";
 import { at as atTime, DEFAULT_HOURS, dayOffRange, openSlots, parseHours, slotProblem, waitlistMatches, WEEKDAYS, workWindow, type Block, type WeekHours } from "../../lib/crm/schedule";
 import "../motion.css";
 import "./painel.css";
@@ -23,7 +23,7 @@ type Settings = {
 };
 type Client = {
   id: string; name: string; phone: string; birthday: string | null; consent: boolean; optedOutAt: string | null;
-  visits: number; lastVisit: string | null; intervalDays: number | null; returnDueAt: string | null; email?: string | null;
+  visits: number; lastVisit: string | null; intervalDays: number | null; returnDueAt: string | null; email?: string | null; cpf?: string | null;
 };
 type Service = { id: string; name: string; durationMin: number; priceCents: number; removedAt?: string | null };
 type Professional = { id: string; name: string; removedAt?: string | null; commissionPct?: number; email?: string | null; workHours?: string | null };
@@ -71,13 +71,16 @@ function usageText(sub: Sub, plan: Plan | undefined, services: Service[], appoin
   if (!perService(plan)) { const used = planUsage(sub, appointments); return `usou ${used}${plan.quantity ? ` de ${plan.quantity}` : ""} no mês`; }
   return planItems(plan, services).map((x) => `${x.name} ${planUsage(sub, appointments, x.id)}${x.limit === null ? "" : `/${x.limit}`}`).join(" · ");
 }
-type Sub = { id: string; clientId: string; planId: string; planName: string; startedAt: string; renewsAt: string; lastPaidAt: string | null; status: string };
+type Sub = { id: string; clientId: string; planId: string; planName: string; startedAt: string; renewsAt: string; lastPaidAt: string | null; status: string;
+  payMode?: string; gatewaySubId?: string | null; payUrl?: string | null };
 type RuleRow = { id: string; name: string; trigger: RuleTrigger; offset: number; serviceId: string | null; professionalId: string | null; message: string; enabled: boolean };
 type Member = { id: string; name: string; email: string; role: string };
 type Wait = { id: string; clientId: string; serviceId: string; professionalId: string | null; day: string; fromTime: string; toTime: string; status: string };
 type Product = { id: string; name: string; priceCents: number; costCents: number; stock: number; minStock: number; removedAt?: string | null };
 type Move = { id: string; productId: string; kind: string; qty: number; unitCents: number; costCents: number; clientId: string | null; appointmentId: string | null; professionalId: string | null; paymentMethod: string | null; at: string };
-type Charge = { id: string; clientId: string; subscriptionId: string | null; amountCents: number; description: string; status: string; dueAt: string; paidAt: string | null; provider: string; pixCode: string | null; payUrl: string | null; createdAt: string };
+type Charge = { id: string; clientId: string; subscriptionId: string | null; amountCents: number; description: string; status: string; dueAt: string; paidAt: string | null; provider: string; pixCode: string | null; payUrl: string | null; createdAt: string; method?: string | null };
+type Gateway = { provider: string; env: string; webhookOk: boolean; lastError: string | null; keyEnd: string } | null;
+const COUNTER: PayMethod[] = ["pix_balcao", "dinheiro", "cartao_maquininha"];
 type Viewer = { role: Role; professionalId?: string | null; clientId?: string | null };
 type Dashboard = {
   shop: { id: string; name: string; timezone: string } | null;
@@ -85,7 +88,7 @@ type Dashboard = {
   appointments: Appointment[]; messages: Message[]; campaigns: Campaign[];
   plans: Plan[]; subscriptions: Sub[]; rules: RuleRow[]; members: Member[];
   blocks: Block[]; waitlist: Wait[]; products: Product[]; stockMoves: Move[]; charges: Charge[];
-  viewer: Viewer; realRole: Role; whatsapp?: WaConnection;
+  viewer: Viewer; realRole: Role; whatsapp?: WaConnection; gateway?: Gateway; cardEnabled?: boolean;
 };
 type Act = (payload: Record<string, unknown>, success?: string) => Promise<Dashboard | false>;
 type View = "inicio" | "agenda" | "conversas" | "clientes" | "campanhas" | "automacoes" | "planos" | "produtos" | "financeiro" | "cadastros" | "whatsapp";
@@ -1256,8 +1259,10 @@ function Planos({ data, now, busy, act }: Props) {
   const plans = current(data.plans);
   const [editing, setEditing] = useState<Plan | "novo" | null>(null);
   const [adding, setAdding] = useState(false);
-  const closeEdit = useCallback(() => setEditing(null), []);
-  const closeAdd = useCallback(() => setAdding(false), []);
+  const [paying, setPaying] = useState<Sub | null>(null);
+  const [toCard, setToCard] = useState<Sub | null>(null);
+  const closeEdit = () => setEditing(null);
+  const closeAdd = () => setAdding(false);
   const subs = data.subscriptions.filter((x) => x.status !== "cancelado");
   const late = subs.filter((x) => subStatus(x, now) === "atrasado");
   const mrr = subs.reduce((s, x) => s + (data.plans.find((p) => p.id === x.planId)?.priceCents ?? 0), 0);
@@ -1295,26 +1300,34 @@ function Planos({ data, now, busy, act }: Props) {
         {subs.sort((a, b) => a.renewsAt.localeCompare(b.renewsAt)).map((x) => {
           const plan = data.plans.find((p) => p.id === x.planId);
           const st = subStatus(x, now);
+          const card = x.payMode === "cartao";
           return <li key={x.id}>
             <span className="avatar sm">{initials(name(x.clientId))}</span>
-            <div><b>{name(x.clientId)}</b><small>{x.planName} · {usageText(x, plan, data.services, data.appointments)} · {st === "atrasado" ? `venceu em ${shortDate(x.renewsAt)}` : `renova em ${shortDate(x.renewsAt)}`}</small></div>
-            <span className={"tag " + (st === "atrasado" ? "cancelado" : "confirmado")}>{st === "atrasado" ? "Atrasado" : "Em dia"}</span>
-            <button type="button" className="mini" disabled={busy} onClick={() => act({ action: "registrar_pagamento", subscriptionId: x.id }, `Pagamento registrado. Próximo: ${shortDate(new Date(Date.parse(x.renewsAt) + 30 * DAY).toISOString())}.`)}>Registrar pagamento</button>
-            <button type="button" className="mini danger" disabled={busy} onClick={() => act({ action: "cancelar_assinatura", subscriptionId: x.id }, "Assinatura cancelada.")}>Cancelar</button>
+            <div><b>{name(x.clientId)}</b><small>{x.planName} · {card ? "cartão automático" : "paga no balcão"} · {usageText(x, plan, data.services, data.appointments)} · {st === "aguardando" ? "esperando o cartão" : st === "atrasado" ? `venceu em ${shortDate(x.renewsAt)}` : `renova em ${shortDate(x.renewsAt)}`}</small></div>
+            <span className={"tag " + (st === "atrasado" ? "cancelado" : st === "aguardando" ? "agendado" : "confirmado")}>{st === "atrasado" ? (card ? "Cartão recusado" : "Atrasado") : st === "aguardando" ? "Falta o cartão" : "Em dia"}</span>
+            {!card && <button type="button" className="mini on" disabled={busy} onClick={() => setPaying(x)}>Recebi no balcão</button>}
+            {card && (st !== "ativo" || x.payUrl) && <button type="button" className="mini" disabled={busy} onClick={() => act({ action: "reenviar_link_cartao", subscriptionId: x.id }, "Link do cartão reenviado pelo WhatsApp.")}>Reenviar link do cartão</button>}
+            {card && st !== "ativo" && x.payUrl?.startsWith("#cartao-teste") && <button type="button" className="mini on" disabled={busy} onClick={() => act({ action: "simular_cartao", subscriptionId: x.id }, "Cartão aprovado (simulação).")}>Simular cartão aprovado</button>}
+            {!card && data.cardEnabled && <button type="button" className="mini" disabled={busy} onClick={() => setToCard(x)}><Icon name="card" /> Passar para cartão</button>}
+            <button type="button" className="mini danger" disabled={busy} onClick={() => { if (confirm(`Cancelar a assinatura de ${name(x.clientId)}?${card ? " A cobrança no cartão para também." : ""}`)) act({ action: "cancelar_assinatura", subscriptionId: x.id }, "Assinatura cancelada."); }}>Cancelar</button>
           </li>;
         })}
         {!subs.length && <li className="pn-muted">Ninguém assina ainda.</li>}
       </ul>
     </section>
-    <Charges data={data} now={now} busy={busy} act={act} />
+    {boss && <CardGateway data={data} busy={busy} act={act} />}
+    <Charges data={data} now={now} busy={busy} act={act} onPay={(subId) => setPaying(data.subscriptions.find((x) => x.id === subId) ?? null)} />
+    {paying && <PayAtCounter sub={paying} busy={busy} act={act} clientName={name(paying.clientId)} amount={data.plans.find((p) => p.id === paying.planId)?.priceCents ?? 0} onClose={() => setPaying(null)} />}
+    {toCard && <Drawer title="Passar para o cartão" onClose={() => setToCard(null)}>
+      <form className="pn-form" onSubmit={async (e) => { e.preventDefault(); if (await act({ action: "assinatura_cartao", subscriptionId: toCard.id, cpf: field(e, "cpf") }, "Pronto! O link para cadastrar o cartão foi pelo WhatsApp.")) setToCard(null); }}>
+        <p className="pn-sub">{name(toCard.clientId)} recebe pelo WhatsApp um link seguro do Asaas para cadastrar o cartão. {toCard.lastPaidAt ? `Como este mês já está pago, a 1ª cobrança no cartão é em ${shortDate(toCard.renewsAt)}.` : "A 1ª cobrança é hoje."}</p>
+        <label>CPF do cliente<input name="cpf" required inputMode="numeric" defaultValue={data.clients.find((c) => c.id === toCard.clientId)?.cpf ?? ""} placeholder="000.000.000-00" /></label>
+        <button className="cta" disabled={busy}>Mandar link do cartão</button>
+      </form>
+    </Drawer>}
     {editing && <PlanForm data={data} plan={editing === "novo" ? null : editing} busy={busy} act={act} onClose={closeEdit} />}
     {adding && <Drawer title="Nova assinatura" onClose={closeAdd}>
-      <form className="pn-form" onSubmit={async (e) => { e.preventDefault(); if (await act({ action: "assinar_plano", clientId: field(e, "clientId"), planId: field(e, "planId") }, "Assinatura criada.")) setAdding(false); }}>
-        <label>Cliente<select id="ns-client" name="clientId" required>{[...data.clients].sort((a, b) => a.name.localeCompare(b.name, "pt-BR")).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
-        <label>Plano<select id="ns-plan" name="planId" required>{plans.map((p) => <option key={p.id} value={p.id}>{p.name} · {money(p.priceCents)}/mês</option>)}</select></label>
-        <p className="pn-muted small">Conta como pago hoje. A próxima cobrança fica para daqui a um mês.</p>
-        <button className="cta" disabled={busy || !plans.length}>Criar assinatura</button>
-      </form>
+      <NewSubscription data={data} plans={plans} busy={busy} act={act} onDone={() => setAdding(false)} />
     </Drawer>}
   </>;
 }
@@ -1434,13 +1447,16 @@ function Financeiro({ data, now }: Props) {
   const done = data.appointments.filter((a) => a.status === "concluido" && inPeriod(a.startsAt));
   const services = done.reduce((s, a) => s + a.priceCents, 0);
   const paidPlans = data.subscriptions.filter((x) => x.lastPaidAt && inPeriod(x.lastPaidAt));
+  // Mensalidades pagas no período, pela forma de pagamento (balcão ou cartão).
+  const planCash = (data.charges ?? []).filter((c) => c.status === "pago" && c.method && c.paidAt && inPeriod(c.paidAt));
   const plansIn = paidPlans.reduce((s, x) => s + (data.plans.find((p) => p.id === x.planId)?.priceCents ?? 0), 0);
   const paying = done.filter((a) => a.paymentMethod !== "plano");
   const sales = (data.stockMoves ?? []).filter((m) => m.kind === "venda" && inPeriod(m.at));
   const productsIn = sales.reduce((s, m) => s + m.unitCents * m.qty, 0);
   const productProfit = sales.reduce((s, m) => s + (m.unitCents - m.costCents) * m.qty, 0);
   const byMethod = (["pix", "credito", "debito", "dinheiro"] as PaymentMethod[]).map((m) => ({ m,
-    v: paying.filter((a) => (a.paymentMethod ?? "pix") === m).reduce((s, a) => s + a.priceCents, 0) + sales.filter((x) => (x.paymentMethod ?? "pix") === m).reduce((s, x) => s + x.unitCents * x.qty, 0) }));
+    v: paying.filter((a) => (a.paymentMethod ?? "pix") === m).reduce((s, a) => s + a.priceCents, 0) + sales.filter((x) => (x.paymentMethod ?? "pix") === m).reduce((s, x) => s + x.unitCents * x.qty, 0)
+      + planCash.filter((c) => METHOD_TO_CASH[c.method as PayMethod] === m).reduce((s, c) => s + c.amountCents, 0) }));
   const maxMethod = Math.max(1, ...byMethod.map((x) => x.v));
   const pros = data.professionals.filter((p) => !p.removedAt || done.some((a) => a.professionalId === p.id)).map((p) => {
     const mine = done.filter((a) => a.professionalId === p.id);
@@ -1484,6 +1500,7 @@ type ClientTab = "inicio" | "marcar" | "horarios" | "planos" | "conversa";
 function ClientApp(props: Props) {
   const { data, now, busy, act } = props;
   const [tab, setTab] = useState<ClientTab>("inicio");
+  const [joining, setJoining] = useState<Plan | null>(null);
   const me = data.clients[0];
   if (!me) return <section className="pn-card pn-narrow"><h1>Cliente não encontrado.</h1></section>;
   const mine = data.appointments.filter((a) => a.clientId === me.id);
@@ -1512,6 +1529,9 @@ function ClientApp(props: Props) {
         </section> : <section className="pn-card glow cl-next"><small>Nenhum horário marcado</small><strong>Bora dar um trato?</strong><button type="button" className="cta" onClick={() => setTab("marcar")}>Marcar horário</button></section>}
         {sub && plan && <section className="pn-card glow cl-plan">
           <small>Seu plano</small><strong>{plan.name}</strong>
+          {subStatus(sub, now) === "aguardando" && <div className="cl-card-wait"><span>Falta cadastrar o cartão para liberar o plano.</span>{sub.payUrl?.startsWith("#cartao-teste")
+            ? <button type="button" className="cta" disabled={busy} onClick={() => act({ action: "simular_cartao", subscriptionId: sub.id }, "Cartão aprovado (simulação). Plano liberado!")}><Icon name="card" /> Simular cartão aprovado</button>
+            : sub.payUrl && <a className="cta" href={sub.payUrl} target="_blank" rel="noreferrer"><Icon name="card" /> Cadastrar cartão</a>}</div>}
           {perService(plan) ? planItems(plan, data.services).map((x) => {
             const u = planUsage(sub, data.appointments, x.id);
             return <div key={x.id} className="cl-usage">{x.limit !== null && <div className="pn-meter"><i style={{ width: `${Math.min(100, (u / x.limit) * 100)}%` }} /></div>}<span>{x.name}: {x.limit === null ? `à vontade · usou ${u}` : `usou ${u} de ${x.limit}`}</span></div>;
@@ -1550,10 +1570,11 @@ function ClientApp(props: Props) {
             <strong>{money(p.priceCents)}<small>/mês</small></strong>
             {p.description && <p className="pn-muted small">{p.description}</p>}
             <PlanIncludes plan={p} services={data.services} />
-            {!sub && <button type="button" className="cta" disabled={busy} onClick={() => act({ action: "assinar_plano", planId: p.id }, `Pronto! Você assinou o ${p.name}. O pagamento é feito na barbearia.`)}>Assinar</button>}
+            {!sub && <button type="button" className="cta" disabled={busy} onClick={() => setJoining(p)}>Assinar</button>}
           </article>;
         })}</div>
         {!data.plans.length && <p className="pn-muted">A barbearia ainda não tem planos.</p>}
+        {joining && <ClientJoin plan={joining} me={me} data={data} busy={busy} act={act} onClose={() => setJoining(null)} />}
       </>}
       {tab === "conversa" && <ClientChat {...props} me={me} />}
     </main>
@@ -2019,7 +2040,7 @@ function SellForm({ data, product, appointment, busy, act, onClose }: { data: Da
 // ---------------------------------------------------------------------------
 // Cobranças dos planos e alertas do dia
 // ---------------------------------------------------------------------------
-function Charges({ data, now, busy, act }: { data: Dashboard; now: number; busy: boolean; act: Act }) {
+function Charges({ data, now, busy, act, onPay }: { data: Dashboard; now: number; busy: boolean; act: Act; onPay: (subscriptionId: string) => void }) {
   const boss = data.viewer.role === "dono";
   const list = data.charges ?? [];
   const name = (id: string) => data.clients.find((c) => c.id === id)?.name ?? "Cliente";
@@ -2029,18 +2050,18 @@ function Charges({ data, now, busy, act }: { data: Dashboard; now: number; busy:
   const [days, setDays] = useState(data.settings?.billingDaysBefore ?? 3);
   const [copied, setCopied] = useState<string | null>(null);
   const enabled = data.settings?.billingEnabled ?? true;
-  const subsNoCharge = data.subscriptions.filter((x) => x.status !== "cancelado" && !list.some((c) => c.subscriptionId === x.id && c.dueAt.slice(0, 10) === x.renewsAt.slice(0, 10) && c.status !== "cancelado"));
+  const subsNoCharge = data.subscriptions.filter((x) => x.status !== "cancelado" && x.payMode !== "cartao" && !list.some((c) => c.subscriptionId === x.id && c.dueAt.slice(0, 10) === x.renewsAt.slice(0, 10) && c.status !== "cancelado"));
   async function copy(c: Charge) {
     try { await navigator.clipboard.writeText(c.pixCode ?? ""); setCopied(c.id); setTimeout(() => setCopied(null), 1800); } catch { setCopied(null); }
   }
   return <section className="pn-card glow pn-charges">
     <div className="pn-card-head"><div><small>Cobrança automática</small><strong>Cobranças dos planos</strong></div>
-      <span className="pn-pill">Gateway: {data.settings?.billingProvider === "simulado" || !data.settings?.billingProvider ? "simulado (teste)" : data.settings.billingProvider}</span></div>
+      <span className="pn-pill">Balcão + {data.cardEnabled ? "cartão automático" : "cartão desligado"}</span></div>
     {boss && <div className="pn-billing">
       <label className="pn-switch"><input type="checkbox" checked={enabled} disabled={busy} onChange={(e) => act({ action: "salvar_cobranca", billingEnabled: e.target.checked, billingDaysBefore: days }, e.target.checked ? "Cobrança automática ligada." : "Cobrança automática desligada.")} /><i /><span>{enabled ? "Ligada" : "Desligada"}</span></label>
-      <span>Gerar o Pix</span>
+      <span>Lembrar o cliente</span>
       <input id="bl-days" type="number" min={0} max={15} value={days} onChange={(e) => setDays(Number(e.target.value))} aria-label="Dias antes do vencimento" />
-      <span>dias antes do vencimento e mandar pelo WhatsApp</span>
+      <span>dias antes do vencimento, pelo WhatsApp</span>
       {days !== (data.settings?.billingDaysBefore ?? 3) && <button type="button" className="mini on" disabled={busy} onClick={() => act({ action: "salvar_cobranca", billingEnabled: enabled, billingDaysBefore: days }, "Cobrança atualizada.")}>Salvar</button>}
     </div>}
     <div className="pn-charge-sum">
@@ -2056,6 +2077,9 @@ function Charges({ data, now, busy, act }: { data: Dashboard; now: number; busy:
           <div><b>{name(c.clientId)}</b><small>{c.description} · {money(c.amountCents)}{c.paidAt ? ` · pago em ${shortDate(c.paidAt)}` : ""}</small></div>
           <span className={"tag " + (s === "pago" ? "confirmado" : s === "vencido" ? "cancelado" : "agendado")}>{s === "pago" ? "Pago" : s === "vencido" ? "Vencido" : "Aguardando"}</span>
           {s !== "pago" && c.pixCode && <button type="button" className="mini" onClick={() => copy(c)}><Icon name="copy" /> {copied === c.id ? "Copiado" : "Pix copia e cola"}</button>}
+          {s !== "pago" && c.provider === "balcao" && c.subscriptionId && <button type="button" className="mini on" disabled={busy} onClick={() => onPay(c.subscriptionId!)}>Recebi no balcão</button>}
+          {s !== "pago" && c.provider === "asaas" && c.payUrl && <a className="mini" href={c.payUrl} target="_blank" rel="noreferrer">Fatura do cartão</a>}
+          {s === "pago" && c.method && <span className="pn-pill">{PAY_METHOD_LABEL[c.method as PayMethod] ?? c.method}</span>}
           {s !== "pago" && c.provider === "simulado" && <button type="button" className="mini on" disabled={busy} onClick={() => act({ action: "simular_pagamento", chargeId: c.id }, `Pagamento de ${name(c.clientId)} confirmado. Plano renovado.`)}>Simular pagamento recebido</button>}
           {s !== "pago" && <button type="button" className="pn-icon-btn sm" aria-label="Cancelar cobrança" disabled={busy} onClick={() => act({ action: "cancelar_cobranca", chargeId: c.id }, "Cobrança cancelada.")}><Icon name="x" /></button>}
         </li>;
@@ -2064,9 +2088,9 @@ function Charges({ data, now, busy, act }: { data: Dashboard; now: number; busy:
     </ul>
     {subsNoCharge.length > 0 && <details className="pn-old"><summary>Gerar cobrança agora para um assinante</summary>
       <ul className="pn-services">{subsNoCharge.map((x) => <li key={x.id}><div><b>{name(x.clientId)}</b><small>{x.planName} · vence {shortDate(x.renewsAt)}</small></div>
-        <button type="button" className="mini" disabled={busy} onClick={() => act({ action: "gerar_cobranca", subscriptionId: x.id }, "Cobrança gerada.")}>Gerar Pix</button></li>)}</ul>
+        <button type="button" className="mini" disabled={busy} onClick={() => act({ action: "gerar_cobranca", subscriptionId: x.id }, "Cobrança gerada.")}>Gerar cobrança</button></li>)}</ul>
     </details>}
-    <p className="pn-muted small">No modo de teste o Pix é de mentira. Com o gateway conectado (Asaas ou Mercado Pago), o Pix é real e a baixa acontece sozinha quando o cliente paga.</p>
+    <p className="pn-muted small">Quem paga no balcão recebe um lembrete antes de vencer; você marca “Recebi no balcão” (Pix, dinheiro ou maquininha) e o recibo vai pelo WhatsApp. Quem paga no cartão é cobrado sozinho todo mês pelo Asaas e a baixa é automática.</p>
   </section>;
 }
 
@@ -2197,4 +2221,108 @@ function WhatsApp({ data, busy, act, say }: Props) {
       </section>
     </div>
   </>;
+}
+
+// ---------------------------------------------------------------------------
+// Pagamentos dos planos: balcão (Pix, dinheiro, maquininha) e cartão automático (Asaas)
+// ---------------------------------------------------------------------------
+function PayAtCounter({ sub, clientName, amount, busy, act, onClose }: { sub: Sub; clientName: string; amount: number; busy: boolean; act: Act; onClose: () => void }) {
+  return <Drawer title="Pagamento no balcão" onClose={onClose}>
+    <div className="pn-form">
+      <p className="pn-sub"><b>{clientName}</b> · {sub.planName} · {money(amount)}</p>
+      <p className="pn-muted small">Como ele pagou? O plano fica em dia, entra no caixa e o recibo vai pelo WhatsApp.</p>
+      <div className="pn-paygrid">
+        {COUNTER.map((m) => <button key={m} type="button" className="pn-paybtn" disabled={busy} onClick={async () => { if (await act({ action: "registrar_pagamento", subscriptionId: sub.id, method: m }, `${PAY_METHOD_LABEL[m]}: pagamento registrado.`)) onClose(); }}>
+          <Icon name={m === "dinheiro" ? "money" : m === "pix_balcao" ? "qr" : "card"} size={22} /><b>{PAY_METHOD_LABEL[m]}</b>
+        </button>)}
+      </div>
+    </div>
+  </Drawer>;
+}
+
+function NewSubscription({ data, plans, busy, act, onDone }: { data: Dashboard; plans: Plan[]; busy: boolean; act: Act; onDone: () => void }) {
+  const [mode, setMode] = useState<"balcao" | "cartao">("balcao");
+  const [method, setMethod] = useState<PayMethod | "depois">("pix_balcao");
+  const [clientId, setClientId] = useState("");
+  const client = data.clients.find((c) => c.id === clientId);
+  return <form className="pn-form" onSubmit={async (e) => {
+    e.preventDefault();
+    const payload = { action: "assinar_plano", clientId: field(e, "clientId"), planId: field(e, "planId"), payMode: mode,
+      ...(mode === "balcao" && method !== "depois" ? { method } : {}), ...(mode === "cartao" ? { cpf: field(e, "cpf") } : {}) };
+    if (await act(payload, mode === "cartao" ? "Assinatura criada. O link do cartão foi pelo WhatsApp." : method === "depois" ? "Assinatura criada. Pagamento fica em aberto." : "Assinatura criada e paga.")) onDone();
+  }}>
+    <label>Cliente<select id="ns-client" name="clientId" required value={clientId} onChange={(e) => setClientId(e.target.value)}>
+      <option value="" disabled>Escolha o cliente</option>
+      {[...data.clients].sort((a, b) => a.name.localeCompare(b.name, "pt-BR")).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+    </select></label>
+    <label>Plano<select id="ns-plan" name="planId" required>{plans.map((p) => <option key={p.id} value={p.id}>{p.name} · {money(p.priceCents)}/mês</option>)}</select></label>
+    <fieldset className="pn-fieldset"><legend>Como vai pagar</legend>
+      <div className="pn-paygrid two">
+        <button type="button" className={"pn-paybtn" + (mode === "balcao" ? " on" : "")} onClick={() => setMode("balcao")}><Icon name="home" size={22} /><b>No balcão</b><small>Pix, dinheiro ou maquininha, todo mês</small></button>
+        <button type="button" className={"pn-paybtn" + (mode === "cartao" ? " on" : "")} disabled={!data.cardEnabled} onClick={() => setMode("cartao")}><Icon name="card" size={22} /><b>Cartão automático</b><small>{data.cardEnabled ? "cobra sozinho todo mês" : "conecte o Asaas abaixo"}</small></button>
+      </div>
+      {mode === "balcao" ? <label>Pagou agora?<select value={method} onChange={(e) => setMethod(e.target.value as PayMethod | "depois")}>
+        {COUNTER.map((m) => <option key={m} value={m}>Sim, {PAY_METHOD_LABEL[m].toLowerCase()}</option>)}
+        <option value="depois">Ainda não, paga depois</option>
+      </select></label>
+        : <label>CPF do cliente (o Asaas exige para cartão)<input name="cpf" required inputMode="numeric" defaultValue={client?.cpf ?? ""} key={clientId} placeholder="000.000.000-00" /></label>}
+      {mode === "cartao" && <p className="pn-muted small">O cliente recebe pelo WhatsApp um link seguro do Asaas para colocar o cartão. O plano libera quando o 1º pagamento passar.</p>}
+    </fieldset>
+    <button className="cta" disabled={busy || !plans.length}>Criar assinatura</button>
+  </form>;
+}
+
+function CardGateway({ data, busy, act }: { data: Dashboard; busy: boolean; act: Act }) {
+  const gw = data.gateway ?? null;
+  const [env, setEnv] = useState<"producao" | "sandbox">("producao");
+  return <section className="pn-card glow pn-gateway">
+    <div className="pn-card-head"><div><small>Receber no cartão de crédito</small><strong>Cartão automático (Asaas)</strong></div>
+      <span className={"tag " + (gw ? "confirmado" : "agendado")}>{gw ? (gw.env === "sandbox" ? "Conectado · teste" : "Conectado") : "Desligado"}</span></div>
+    {gw ? <>
+      <p className="pn-sub">O cliente cadastra o cartão uma vez e o Asaas cobra todo mês sozinho. O dinheiro cai na conta Asaas da barbearia e a baixa no plano é automática. Chave terminando em <b>…{gw.keyEnd}</b>.</p>
+      {!gw.webhookOk && <p className="pn-wa-demo">Falta o aviso automático (webhook). {gw.lastError ?? ""} No Asaas: Integrações → Webhooks, e conecte de novo aqui.</p>}
+      {gw.provider === "simulado" && <p className="pn-wa-demo">Link de teste: o cartão é simulado. Nenhuma cobrança de verdade é feita.</p>}
+      <button type="button" className="pn-link-btn danger" disabled={busy} onClick={() => { if (confirm("Desligar o cartão? Assinaturas que já estão no cartão continuam no Asaas até você cancelar.")) act({ action: "gateway_desconectar" }, "Cartão desligado."); }}>Desconectar o Asaas</button>
+    </> : <form className="pn-form" onSubmit={(e) => { e.preventDefault(); act({ action: "gateway_salvar", apiKey: field(e, "apiKey"), env }, "Asaas conectado! Já dá para assinar no cartão."); }}>
+      <ol className="pn-steps">
+        <li>Crie a conta da barbearia no <b>Asaas</b> (asaas.com) e complete os dados comerciais para liberar o cartão.</li>
+        <li>No Asaas: <b>Integrações → Chaves de API</b> → gerar chave.</li>
+        <li>Cole a chave aqui. A chave fica guardada só no servidor.</li>
+      </ol>
+      <label>Chave da API do Asaas<input name="apiKey" required type="password" autoComplete="off" spellCheck={false} placeholder="$aact_…" /></label>
+      <div className="pn-chips">
+        <button type="button" className={"pn-chip" + (env === "producao" ? " on" : "")} onClick={() => setEnv("producao")}>Produção (dinheiro de verdade)</button>
+        <button type="button" className={"pn-chip" + (env === "sandbox" ? " on" : "")} onClick={() => setEnv("sandbox")}>Teste (sandbox)</button>
+      </div>
+      <button className="cta" disabled={busy}>Conectar o Asaas</button>
+      <p className="pn-muted small">Pix e dinheiro continuam no balcão, sem taxa de gateway. O Asaas cobra uma taxa por venda no cartão (veja no site deles).</p>
+    </form>}
+  </section>;
+}
+
+/** Cliente assinando pelo app: paga no balcão ou cadastra o cartão (cobrança automática). */
+function ClientJoin({ plan, me, data, busy, act, onClose }: { plan: Plan; me: Client; data: Dashboard; busy: boolean; act: Act; onClose: () => void }) {
+  const [mode, setMode] = useState<"balcao" | "cartao">("balcao");
+  return <Drawer title={`Assinar ${plan.name}`} onClose={onClose}>
+    <form className="pn-form" onSubmit={async (e) => {
+      e.preventDefault();
+      const ok = await act({ action: "assinar_plano", planId: plan.id, payMode: mode, ...(mode === "cartao" ? { cpf: field(e, "cpf") } : {}) },
+        mode === "cartao" ? "Quase lá! Cadastre o cartão no link para liberar o plano." : `Pronto! Você assinou o ${plan.name}. Pague no balcão na sua próxima visita.`);
+      if (!ok) return;
+      const sub = ok.subscriptions.find((x) => x.planId === plan.id && x.status !== "cancelado");
+      if (mode === "cartao" && sub?.payUrl && !sub.payUrl.startsWith("#")) window.open(sub.payUrl, "_blank", "noopener");
+      onClose();
+    }}>
+      <p className="pn-sub"><b>{money(plan.priceCents)}</b> por mês</p>
+      <div className="pn-paygrid two">
+        <button type="button" className={"pn-paybtn" + (mode === "balcao" ? " on" : "")} onClick={() => setMode("balcao")}><Icon name="home" size={22} /><b>Pagar no balcão</b><small>Pix, dinheiro ou cartão na barbearia</small></button>
+        {data.cardEnabled && <button type="button" className={"pn-paybtn" + (mode === "cartao" ? " on" : "")} onClick={() => setMode("cartao")}><Icon name="card" size={22} /><b>Cartão de crédito</b><small>Cobrança automática todo mês</small></button>}
+      </div>
+      {mode === "cartao" && <>
+        <label>Seu CPF<input name="cpf" required inputMode="numeric" defaultValue={me.cpf ?? ""} placeholder="000.000.000-00" /></label>
+        <p className="pn-muted small">Você coloca o cartão na página segura do Asaas. A barbearia não vê os dados do seu cartão. Dá para cancelar quando quiser.</p>
+      </>}
+      <button className="cta" disabled={busy}>{mode === "cartao" ? "Continuar para o cartão" : "Assinar"}</button>
+    </form>
+  </Drawer>;
 }

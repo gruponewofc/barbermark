@@ -38,6 +38,10 @@ export const clients = sqliteTable("clients", {
   optedOutAt: text("opted_out_at"),
   // E-mail de login do cliente na área do cliente (opcional).
   email: text("email"),
+  // CPF: o gateway exige para cobrar no cartão.
+  cpf: text("cpf"),
+  // Id do cliente no gateway (Asaas), criado na primeira assinatura no cartão.
+  gatewayCustomerId: text("gateway_customer_id"),
   createdAt: text("created_at").notNull(),
 }, (t) => [index("clients_shop_idx").on(t.shopId)]);
 
@@ -196,6 +200,11 @@ export const subscriptions = sqliteTable("subscriptions", {
   lastPaidAt: text("last_paid_at"),
   // ativo | cancelado
   status: text("status").notNull().default("ativo"),
+  // Como o cliente paga: "balcao" (Pix, dinheiro ou maquininha na barbearia) ou "cartao" (cobrança automática no cartão).
+  payMode: text("pay_mode").notNull().default("balcao"),
+  // Assinatura no gateway e link da fatura em aberto (onde o cliente coloca o cartão).
+  gatewaySubId: text("gateway_sub_id"),
+  payUrl: text("pay_url"),
 }, (t) => [index("subscriptions_shop_idx").on(t.shopId)]);
 
 // Recepção: quem entra na área da recepção (por e-mail de login).
@@ -280,8 +289,24 @@ export const charges = sqliteTable("charges", {
   providerId: text("provider_id"),
   pixCode: text("pix_code"),
   payUrl: text("pay_url"),
+  // Como foi pago: pix_balcao | dinheiro | cartao_maquininha | cartao_online
+  method: text("method"),
   createdAt: text("created_at").notNull(),
 }, (t) => [index("charges_shop_idx").on(t.shopId, t.dueAt)]);
+
+// Gateway de cartão da barbearia (Asaas). A chave fica só no servidor.
+export const paymentGateways = sqliteTable("payment_gateways", {
+  shopId: text("shop_id").primaryKey().references(() => barbershops.id),
+  provider: text("provider").notNull().default("asaas"),
+  // producao | sandbox
+  env: text("env").notNull().default("producao"),
+  apiKey: text("api_key").notNull(),
+  // Token que o Asaas manda no cabeçalho asaas-access-token (e segredo da URL do webhook).
+  webhookToken: text("webhook_token").notNull().unique(),
+  webhookOk: integer("webhook_ok", { mode: "boolean" }).notNull().default(false),
+  lastError: text("last_error"),
+  updatedAt: text("updated_at").notNull(),
+});
 
 // Conexão do WhatsApp da barbearia (Z-API, por QR code). Uma por barbearia.
 // Os tokens ficam só no servidor: nunca vão para o navegador.

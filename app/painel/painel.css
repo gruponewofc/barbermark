@@ -581,3 +581,17 @@
 .cl-usage{display:grid;gap:4px;margin-top:6px}
 @media (max-width:520px){.pn-inline-svc{grid-template-columns:1fr 1fr}}
 .pn-plan-empty{display:grid;gap:10px;align-content:start;border-style:dashed}
+
+/* Pagamentos */
+.pn-paygrid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.pn-paygrid.two{grid-template-columns:1fr 1fr}
+.pn-paybtn{display:grid;gap:6px;justify-items:start;text-align:left;padding:14px;border-radius:14px;border:1px solid #2b3823;background:#0b0e0ad9;color:var(--ink);font:inherit;cursor:pointer;transition:border-color .2s,background .2s}
+.pn-paybtn:hover:not(:disabled),.pn-paybtn.on{border-color:var(--green);background:#14210b}
+.pn-paybtn svg{color:var(--green)}
+.pn-paybtn small{color:var(--sub);font-size:12px}
+.pn-paybtn:disabled{opacity:.45;cursor:not-allowed}
+.pn-gateway{margin-top:16px}
+.pn-gateway .pn-chips{display:flex;flex-wrap:wrap;gap:8px}
+@media (max-width:560px){.pn-paygrid{grid-template-columns:1fr}.pn-paygrid.two{grid-template-columns:1fr}}
+.cl-card-wait{display:grid;gap:10px;margin:8px 0;padding:12px;border-radius:12px;background:#2a2a14;border:1px solid #4a4a1c;color:#f3e27a;font-size:13.5px}
+.cl-card-wait .cta{justify-self:start}

@@ -8,8 +8,8 @@ import { createRoot } from "react-dom/client";
 import Painel from "/home/user/barbermark/app/painel/page";
 import { addMonth, can, coverage, parsePlanRow, scope, subStatus, type Role, type Viewer } from "/home/user/barbermark/lib/crm/access";
 import { buildDemo } from "/home/user/barbermark/lib/crm/demo";
-import { planCharges } from "/home/user/barbermark/lib/crm/billing";
-import { createCharge } from "/home/user/barbermark/lib/payments";
+import { cardLinkMessage, counterReminder, planCharges, receiptMessage, renewAfterPayment, type PayMethod } from "/home/user/barbermark/lib/crm/billing";
+import { validCpf } from "/home/user/barbermark/lib/payments/asaas";
 import { longDayLabel, parseHours, slotProblem, waitlistMatches, waitlistMessage, type Block } from "/home/user/barbermark/lib/crm/schedule";
 import {
   DEFAULT_TEMPLATES, planAutomations, planCampaign, planRules, returnInfo, TRIGGERS,
@@ -124,17 +124,18 @@ async function runAutomations(db: Db, d: Data, now = new Date()) {
   // Cobrança automática dos planos (gateway simulado no link de teste).
   const settings = d.settings as Settings & { billingEnabled?: boolean; billingDaysBefore?: number };
   if (settings.billingEnabled !== false) {
-    for (const c of planCharges(d.subscriptions, d.plans, d.charges as never, now.getTime(), settings.billingDaysBefore ?? 3)) {
+    // No cartão a cobrança é automática; aqui só quem paga no balcão.
+    const counterSubs = d.subscriptions.filter((x) => (x as { payMode?: string }).payMode !== "cartao");
+    for (const c of planCharges(counterSubs, d.plans, d.charges as never, now.getTime(), settings.billingDaysBefore ?? 3)) {
       const client = d.clients.find((x) => x.id === c.clientId);
       if (!client) continue;
       const id = uuid();
-      const created = await createCharge("simulado", { id, amountCents: c.amountCents, description: c.description, dueAt: c.dueAt, customer: { name: client.name, phone: client.phone } });
       const row = { clientId: client.id, subscriptionId: c.subscriptionId, amountCents: c.amountCents, description: c.description, status: "pendente", dueAt: c.dueAt, paidAt: null,
-        provider: "simulado", providerId: created.providerId, pixCode: created.pixCode, payUrl: created.payUrl, createdAt: now.toISOString() };
+        provider: "balcao", providerId: null, pixCode: null, payUrl: null, method: null, createdAt: now.toISOString() };
       await db.collection("charges").doc(id).set(row);
       d.charges.push({ id, ...row });
       if (client.consent && !client.optedOutAt) planned.push({ kind: "cobranca", clientId: client.id, dedupeKey: `cobranca:${id}`,
-        body: `Oi, ${client.name.split(" ")[0]}! A mensalidade do ${c.description} é de ${(c.amountCents / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" })}. Pague pelo Pix copia e cola:\n${created.pixCode}` });
+        body: counterReminder(client.name.split(" ")[0], c.description.split(" · ")[0], c.amountCents, c.dueAt, d.shop.name) });
     }
   }
   return deliver(db, d, planned, now);
@@ -176,7 +177,9 @@ async function state(db: Db, viewer: Viewer) {
   if (await runAutomations(db, d)) d = (await loadAll(db))!;
   const wa = (await db.doc("crm/whatsapp").get()).data() ?? null;
   const whatsapp = wa && (viewer.role === "dono" || viewer.role === "recepcao") ? { provider: "simulado", instanceId: "teste…", status: String(wa.status), phone: (wa.phone as string) ?? null, lastError: null, connectedAt: (wa.connectedAt as string) ?? null } : null;
-  return { ...scope(dashboard(d) as unknown as Parameters<typeof scope>[0], viewer), realRole: "dono", whatsapp };
+  const gw = (await db.doc("crm/gateway").get()).data() ?? null;
+  const gateway = gw && viewer.role === "dono" ? { provider: "simulado", env: String(gw.env), webhookOk: true, lastError: null, keyEnd: String(gw.keyEnd) } : null;
+  return { ...scope(dashboard(d) as unknown as Parameters<typeof scope>[0], viewer), realRole: "dono", whatsapp, gateway, cardEnabled: !!gw };
 }
 
 async function seedDemo(db: Db, d: Data, now = new Date()) {
@@ -243,6 +246,37 @@ async function handle(db: Db, body: Record<string, unknown>, viewer: Viewer) {
     await db.collection("charges").doc(c.id).update({ status: "pago", paidAt: now.toISOString() });
     const x = d.subscriptions.find((s) => s.id === c.subscriptionId);
     if (x && x.renewsAt.slice(0, 10) === String(c.dueAt).slice(0, 10)) await db.collection("subscriptions").doc(x.id).update({ renewsAt: addMonth(x.renewsAt), lastPaidAt: now.toISOString() });
+  };
+  /** Mensagem automática do sistema (recibo, link do cartão). */
+  const notify = async (clientId: string, text: string) => {
+    const c = d.clients.find((x) => x.id === clientId);
+    if (!c || !c.consent || c.optedOutAt) return;
+    const id = `manual:${uuid()}`;
+    await db.collection("messages").doc(id).set({ clientId, kind: "manual", dedupeKey: id, appointmentId: null, campaignId: null, ruleId: null, body: text, attachment: null,
+      channel: "simulado", status: "enviada", sentAt: new Date(now.getTime() + 1000).toISOString(), reply: null, replyText: null, repliedAt: null });
+  };
+  type SubRow = Data["subscriptions"][number] & { payMode?: string; payUrl?: string | null; gatewaySubId?: string | null };
+  const payCounter = async (x: SubRow, method: PayMethod) => {
+    const plan = d.plans.find((p) => p.id === x.planId);
+    const client = d.clients.find((c) => c.id === x.clientId);
+    const until = renewAfterPayment(x, now.getTime(), addMonth);
+    const cycle = d.charges.find((c) => c.subscriptionId === x.id && c.status === "pendente" && String(c.dueAt).slice(0, 10) === x.renewsAt.slice(0, 10));
+    if (cycle) await db.collection("charges").doc(cycle.id).update({ status: "pago", paidAt: now.toISOString(), method });
+    else await db.collection("charges").doc(uuid()).set({ clientId: x.clientId, subscriptionId: x.id, amountCents: plan?.priceCents ?? 0, description: `${plan?.name ?? "Plano"} · pago no balcão`,
+      status: "pago", dueAt: x.renewsAt, paidAt: now.toISOString(), provider: "balcao", providerId: null, pixCode: null, payUrl: null, method, createdAt: now.toISOString() });
+    await db.collection("subscriptions").doc(x.id).update({ renewsAt: until, lastPaidAt: now.toISOString() });
+    if (plan && client) await notify(client.id, receiptMessage(client.name.split(" ")[0], plan.name, plan.priceCents, method, until));
+  };
+  const startCard = async (x: SubRow, cpfIn: unknown) => {
+    if (!(await db.doc("crm/gateway").get()).exists) throw new UserError("Conecte o Asaas em Planos e cobranças → Cartão de crédito para receber no cartão.");
+    const client = d.clients.find((c) => c.id === x.clientId) as (Client & { cpf?: string | null }) | undefined;
+    const plan = d.plans.find((p) => p.id === x.planId);
+    const cpf = String(cpfIn || client?.cpf || "").replace(/\D/g, "");
+    if (!validCpf(cpf)) throw new UserError("Para cobrar no cartão, informe um CPF válido do cliente.");
+    await db.collection("clients").doc(x.clientId).update({ cpf });
+    const url = "#cartao-teste";
+    await db.collection("subscriptions").doc(x.id).update({ payMode: "cartao", gatewaySubId: `sim_${x.id.slice(0, 8)}`, payUrl: url });
+    if (plan && client) await notify(client.id, cardLinkMessage(client.name.split(" ")[0], plan.name, plan.priceCents, "https://www.asaas.com/i/exemplo (link de teste)"));
   };
   const message = async (clientId: string, kind: "manual" | "cliente") => {
     const id = `${kind}:${uuid()}`;
@@ -417,15 +451,54 @@ async function handle(db: Db, body: Record<string, unknown>, viewer: Viewer) {
       if (!p || p.removedAt) throw new UserError("Plano não encontrado.");
       if (d.subscriptions.some((x) => x.clientId === clientId && subStatus(x, now.getTime()) !== "cancelado")) throw new UserError("Esse cliente já tem um plano ativo.");
       const iso = now.toISOString();
-      return db.collection("subscriptions").doc(uuid()).set({ clientId, planId: p.id, startedAt: iso, renewsAt: addMonth(iso), lastPaidAt: viewer.role === "cliente" ? null : iso, status: "ativo" });
+      const mode = body.payMode === "cartao" ? "cartao" : "balcao";
+      if (mode === "cartao" && !(await db.doc("crm/gateway").get()).exists) throw new UserError("A barbearia ainda não recebe cartão pelo app. Escolha pagar no balcão.");
+      const subId = uuid();
+      const row = { clientId, planId: p.id, startedAt: iso, renewsAt: addMonth(iso), lastPaidAt: null, status: "ativo", payMode: mode, gatewaySubId: null, payUrl: null };
+      if (mode === "cartao") {
+        const cpf = String(body.cpf ?? "").replace(/\D/g, "");
+        if (!validCpf(cpf)) throw new UserError("Para cobrar no cartão, informe um CPF válido do cliente.");
+        await db.collection("subscriptions").doc(subId).set(row);
+        return startCard({ id: subId, ...row } as never, cpf);
+      }
+      await db.collection("subscriptions").doc(subId).set(row);
+      if (viewer.role !== "cliente" && ["pix_balcao", "dinheiro", "cartao_maquininha"].includes(String(body.method))) await payCounter({ id: subId, ...row } as never, body.method as PayMethod);
+      return;
     }
+    case "assinatura_cartao": {
+      const x = d.subscriptions.find((s) => s.id === body.subscriptionId) as SubRow | undefined;
+      if (!x || x.status === "cancelado") throw new UserError("Assinatura não encontrada.");
+      if (x.gatewaySubId) throw new UserError("Essa assinatura já está no cartão.");
+      return startCard(x, body.cpf);
+    }
+    case "reenviar_link_cartao": {
+      const x = d.subscriptions.find((s) => s.id === body.subscriptionId) as SubRow | undefined;
+      if (!x?.gatewaySubId) throw new UserError("Essa assinatura não está no cartão.");
+      const plan = d.plans.find((p) => p.id === x.planId); const client = d.clients.find((c) => c.id === x.clientId);
+      if (plan && client) await notify(client.id, cardLinkMessage(client.name.split(" ")[0], plan.name, plan.priceCents, "https://www.asaas.com/i/exemplo (link de teste)"));
+      return;
+    }
+    case "simular_cartao": {
+      // Só no link de teste: faz de conta que o Asaas confirmou o pagamento no cartão.
+      const x = d.subscriptions.find((s) => s.id === body.subscriptionId) as SubRow | undefined;
+      if (!x || x.payMode !== "cartao") throw new UserError("Essa assinatura não está no cartão.");
+      const plan = d.plans.find((p) => p.id === x.planId); const client = d.clients.find((c) => c.id === x.clientId);
+      const until = renewAfterPayment(x, now.getTime(), addMonth);
+      await db.collection("charges").doc(uuid()).set({ clientId: x.clientId, subscriptionId: x.id, amountCents: plan?.priceCents ?? 0, description: `${plan?.name ?? "Plano"} · cartão`,
+        status: "pago", dueAt: x.renewsAt, paidAt: now.toISOString(), provider: "asaas", providerId: null, pixCode: null, payUrl: null, method: "cartao_online", createdAt: now.toISOString() });
+      await db.collection("subscriptions").doc(x.id).update({ renewsAt: until, lastPaidAt: now.toISOString(), payUrl: null });
+      if (plan && client) await notify(client.id, receiptMessage(client.name.split(" ")[0], plan.name, plan.priceCents, "cartao_online", until));
+      return;
+    }
+    case "gateway_salvar":
+      if (String(body.apiKey ?? "").trim().length < 6) throw new UserError("Cole a chave da API do Asaas.");
+      return db.doc("crm/gateway").set({ env: body.env === "sandbox" ? "sandbox" : "producao", keyEnd: String(body.apiKey).trim().slice(-4) });
+    case "gateway_desconectar":
+      return db.doc("crm/gateway").delete();
     case "registrar_pagamento": {
       const x = d.subscriptions.find((s) => s.id === body.subscriptionId);
       if (!x || x.status === "cancelado") throw new UserError("Assinatura não encontrada.");
-      for (const c of d.charges.filter((c) => c.subscriptionId === x.id && c.status === "pendente" && c.dueAt === x.renewsAt)) {
-        await db.collection("charges").doc(c.id).update({ status: "pago", paidAt: now.toISOString() });
-      }
-      return db.collection("subscriptions").doc(x.id).update({ renewsAt: addMonth(x.renewsAt), lastPaidAt: now.toISOString() });
+      return payCounter(x as SubRow, (["pix_balcao", "dinheiro", "cartao_maquininha"].includes(String(body.method)) ? body.method : "pix_balcao") as PayMethod);
     }
     case "salvar_expediente":
       return db.collection("professionals").doc(String(body.professionalId)).update({ workHours: JSON.stringify(body.hours ?? {}) });
@@ -491,9 +564,9 @@ async function handle(db: Db, body: Record<string, unknown>, viewer: Viewer) {
       if (!x || !plan || !client) throw new UserError("Assinatura não encontrada.");
       const id = uuid();
       const description = `${plan.name} · vence ${x.renewsAt.slice(0, 10).split("-").reverse().join("/")}`;
-      const created = await createCharge("simulado", { id, amountCents: plan.priceCents, description, dueAt: x.renewsAt, customer: { name: client.name, phone: client.phone } });
-      return db.collection("charges").doc(id).set({ clientId: client.id, subscriptionId: x.id, amountCents: plan.priceCents, description, status: "pendente", dueAt: x.renewsAt, paidAt: null,
-        provider: "simulado", providerId: created.providerId, pixCode: created.pixCode, payUrl: null, createdAt: now.toISOString() });
+      await db.collection("charges").doc(id).set({ clientId: client.id, subscriptionId: x.id, amountCents: plan.priceCents, description, status: "pendente", dueAt: x.renewsAt, paidAt: null,
+        provider: "balcao", providerId: null, pixCode: null, payUrl: null, method: null, createdAt: now.toISOString() });
+      return notify(client.id, counterReminder(client.name.split(" ")[0], plan.name, plan.priceCents, x.renewsAt, d.shop.name));
     }
     case "simular_pagamento": {
       const c = d.charges.find((x) => x.id === body.chargeId);

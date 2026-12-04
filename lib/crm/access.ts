@@ -48,7 +48,7 @@ export function planLimit(plan: PlanLike, serviceId: string): number | null {
   if (plan.limits && serviceId in plan.limits) return plan.limits[serviceId];
   return plan.quantity;
 }
-export type SubLike = { id: string; clientId: string; planId: string; renewsAt: string; status: string; startedAt: string };
+export type SubLike = { id: string; clientId: string; planId: string; renewsAt: string; status: string; startedAt: string; lastPaidAt?: string | null; payMode?: string | null };
 export type ApptLike = { id: string; clientId: string; startsAt: string; status: string; serviceId: string; subscriptionId?: string | null };
 
 /** Mesmo dia, um mês depois (31/01 → 28/02). */
@@ -65,6 +65,8 @@ export function addMonth(iso: string, months = 1) {
 /** Situação da assinatura agora: em dia, atrasada (passou da renovação sem pagar) ou cancelada. */
 export function subStatus(sub: SubLike, now: number) {
   if (sub.status === "cancelado") return "cancelado" as const;
+  // Assinatura no cartão só vale depois que o cliente coloca o cartão e o 1º pagamento passa.
+  if (sub.payMode === "cartao" && !sub.lastPaidAt) return "aguardando" as const;
   return Date.parse(sub.renewsAt) < now ? ("atrasado" as const) : ("ativo" as const);
 }
 

@@ -39,3 +39,37 @@ export function fakePixCode(id: string, amountCents: number) {
   const amount = (amountCents / 100).toFixed(2);
   return `00020126580014BR.GOV.BCB.PIX0136barbermark-teste-${id.slice(0, 8)}5204000053039865406${amount}5802BR5913BARBERMARK6009SAOPAULO62070503***6304TEST`;
 }
+
+export type PayMethod = "pix_balcao" | "dinheiro" | "cartao_maquininha" | "cartao_online";
+export const PAY_METHOD_LABEL: Record<PayMethod, string> = {
+  pix_balcao: "Pix no balcão", dinheiro: "Dinheiro", cartao_maquininha: "Cartão na maquininha", cartao_online: "Cartão de crédito (automático)",
+};
+/** Para o caixa: em qual forma de pagamento o dinheiro entrou. */
+export const METHOD_TO_CASH: Record<PayMethod, "pix" | "dinheiro" | "credito"> = { pix_balcao: "pix", dinheiro: "dinheiro", cartao_maquininha: "credito", cartao_online: "credito" };
+
+/**
+ * Pagamento do plano recebido: até quando ele passa a valer.
+ * O 1º pagamento cobre o mês que começou na assinatura; os seguintes empurram um mês.
+ */
+export function renewAfterPayment(sub: { renewsAt: string; lastPaidAt: string | null }, now: number, addMonth: (iso: string) => string) {
+  if (!sub.lastPaidAt && Date.parse(sub.renewsAt) > now) return sub.renewsAt;
+  return addMonth(sub.renewsAt);
+}
+
+const brl = (cents: number) => (cents / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+const br = (iso: string) => iso.slice(0, 10).split("-").reverse().join("/");
+
+/** Recibo que vai pelo WhatsApp quando o pagamento do plano entra. */
+export function receiptMessage(firstName: string, planName: string, cents: number, method: PayMethod, until: string) {
+  return `Oi, ${firstName}! Recebemos ${brl(cents)} do ${planName} (${PAY_METHOD_LABEL[method].toLowerCase()}). Seu plano está em dia até ${br(until)}. Valeu! ✂️`;
+}
+
+/** Lembrete do plano para quem paga no balcão (sem Pix de gateway). */
+export function counterReminder(firstName: string, planName: string, cents: number, dueAt: string, shopName: string) {
+  return `Oi, ${firstName}! A mensalidade do ${planName} (${brl(cents)}) vence em ${br(dueAt)}. É só pagar no balcão da ${shopName} na sua próxima visita: Pix, dinheiro ou cartão.`;
+}
+
+/** Mensagem com o link seguro do Asaas para o cliente cadastrar o cartão. */
+export function cardLinkMessage(firstName: string, planName: string, cents: number, url: string) {
+  return `Oi, ${firstName}! Para ativar o ${planName} (${brl(cents)}/mês no cartão), cadastre seu cartão neste link seguro:\n${url}\nDepois disso a cobrança é automática todo mês.`;
+}

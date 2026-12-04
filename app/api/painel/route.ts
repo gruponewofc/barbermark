@@ -10,11 +10,14 @@ import {
 import { createCharge, type ProviderName } from "../../../lib/payments";
 import { parseHours, slotProblem, type Block } from "../../../lib/crm/schedule";
 import { sql } from "drizzle-orm";
-import { crmMessages, whatsappConnections } from "../../../db/schema";
+import { crmMessages, paymentGateways, whatsappConnections } from "../../../db/schema";
+import { cancelSubscription, checkKey, createCardSubscription, createCustomer, createWebhook, onlyDigits, openInvoiceUrl, validCpf } from "../../../lib/payments/asaas";
+import { gatewayConfig, getGateway, publicGateway } from "../../../lib/payments/gateway";
+import { cardLinkMessage, counterReminder, receiptMessage, renewAfterPayment, type PayMethod } from "../../../lib/crm/billing";
 import { dispatchPending, getConnection, publicConnection, refreshStatus } from "../../../lib/whatsapp/service";
 import { disconnect as zapiDisconnect, sendText as zapiSendText, setReceivedWebhook } from "../../../lib/whatsapp/zapi";
 import { addMonth, can, coverage, parsePlanRow, scope, subStatus, type Role, type Viewer } from "../../../lib/crm/access";
-import { TRIGGERS, type RuleTrigger } from "../../../lib/crm/engine";
+import { canContact, TRIGGERS, type RuleTrigger } from "../../../lib/crm/engine";
 import {
   applyReply, createShop, getSettings, loadDashboard, resetWithDemo, resolveAccess, runAutomations, seedDemo, sendCampaign, sendManual, uuid,
 } from "../../../lib/crm/store";
@@ -45,6 +48,7 @@ const plan = {
   perks: z.array(z.string().trim().min(1).max(120)).max(10).optional(),
 };
 
+const planPay = z.enum(["pix_balcao", "dinheiro", "cartao_maquininha"]);
 const hhmm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
 const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const product = { name: text(80), priceCents: money, costCents: money, minStock: z.number().int().min(0).max(100000) };
@@ -110,8 +114,16 @@ const actions = z.discriminatedUnion("action", [
   z.object({ action: z.literal("novo_plano"), ...plan }),
   z.object({ action: z.literal("editar_plano"), planId: id, ...plan }),
   z.object({ action: z.literal("remover_plano"), planId: id }),
-  z.object({ action: z.literal("assinar_plano"), planId: id, clientId: id.optional() }),
-  z.object({ action: z.literal("registrar_pagamento"), subscriptionId: id }),
+  z.object({
+    action: z.literal("assinar_plano"), planId: id, clientId: id.optional(),
+    // balcao: paga na barbearia (method = como pagou agora, ou vazio se paga depois). cartao: cobrança automática no Asaas.
+    payMode: z.enum(["balcao", "cartao"]).default("balcao"), method: planPay.optional(), cpf: z.string().max(20).optional(),
+  }),
+  z.object({ action: z.literal("registrar_pagamento"), subscriptionId: id, method: planPay.default("pix_balcao") }),
+  z.object({ action: z.literal("assinatura_cartao"), subscriptionId: id, cpf: z.string().max(20).optional() }),
+  z.object({ action: z.literal("reenviar_link_cartao"), subscriptionId: id }),
+  z.object({ action: z.literal("gateway_salvar"), apiKey: text(300), env: z.enum(["producao", "sandbox"]) }),
+  z.object({ action: z.literal("gateway_desconectar") }),
   z.object({ action: z.literal("cancelar_assinatura"), subscriptionId: id }),
 ]);
 
@@ -138,8 +150,12 @@ async function state(user: string, email: string | null, como?: unknown, comoId?
   // enquanto não houver um agendador externo chamando /api/crm/run.
   await runAutomations(db, access.shop);
   const viewer = previewAs(access.viewer, como, comoId);
-  const whatsapp = viewer.role === "dono" || viewer.role === "recepcao" ? publicConnection(await getConnection(db, access.shop.id)) : null;
-  return { ...scope(await loadDashboard(db, access.shop), viewer), realRole: access.viewer.role, whatsapp };
+  const staff = viewer.role === "dono" || viewer.role === "recepcao";
+  const whatsapp = staff ? publicConnection(await getConnection(db, access.shop.id)) : null;
+  const gw = await getGateway(db, access.shop.id);
+  // O cliente só fica sabendo se dá para pagar no cartão; a chave nunca sai do servidor.
+  const gateway = viewer.role === "dono" ? publicGateway(gw) : null;
+  return { ...scope(await loadDashboard(db, access.shop), viewer), realRole: access.viewer.role, whatsapp, gateway, cardEnabled: !!gw };
 }
 
 function failure(error: unknown) {
@@ -219,8 +235,56 @@ export async function POST(req: Request) {
       if (c.subscriptionId) {
         const [x] = await db.select().from(subscriptions).where(mine(subscriptions, c.subscriptionId)).limit(1);
         if (x && x.renewsAt.slice(0, 10) === c.dueAt.slice(0, 10)) {
-          await db.update(subscriptions).set({ renewsAt: addMonth(x.renewsAt), lastPaidAt: nowIso }).where(mine(subscriptions, x.id));
+          await db.update(subscriptions).set({ renewsAt: renewAfterPayment(x, Date.now(), addMonth), lastPaidAt: nowIso }).where(mine(subscriptions, x.id));
         }
+      }
+    };
+
+    /** Plano pago no balcão: baixa o ciclo, registra no caixa e manda o recibo pelo WhatsApp. */
+    const payAtCounter = async (x: typeof subscriptions.$inferSelect, method: PayMethod) => {
+      const [[p], [client]] = await Promise.all([
+        db.select().from(plans).where(mine(plans, x.planId)).limit(1),
+        db.select().from(clients).where(mine(clients, x.clientId)).limit(1),
+      ]);
+      const until = renewAfterPayment(x, Date.now(), addMonth);
+      const open = await db.select().from(charges).where(and(eq(charges.shopId, shop.id), eq(charges.subscriptionId, x.id), eq(charges.status, "pendente")));
+      const cycle = open.find((c) => c.dueAt.slice(0, 10) === x.renewsAt.slice(0, 10));
+      await db.batch([
+        db.update(subscriptions).set({ renewsAt: until, lastPaidAt: nowIso }).where(mine(subscriptions, x.id)),
+        cycle
+          ? db.update(charges).set({ status: "pago", paidAt: nowIso, method }).where(mine(charges, cycle.id))
+          : db.insert(charges).values({ id: uuid(), shopId: shop.id, clientId: x.clientId, subscriptionId: x.id, amountCents: p?.priceCents ?? 0,
+            description: `${p?.name ?? "Plano"} · pago no balcão`, status: "pago", dueAt: x.renewsAt, paidAt: nowIso, provider: "balcao", method, createdAt: nowIso }),
+      ]);
+      if (p && client && canContact(client)) await sendManual(db, shop.id, client.id, receiptMessage(client.name.split(" ")[0], p.name, p.priceCents, method, until));
+    };
+
+    /** Coloca a assinatura no cartão (Asaas) e manda o link seguro para o cliente cadastrar o cartão. */
+    const startCard = async (x: typeof subscriptions.$inferSelect, cpfInput: string | undefined, firstDue: string) => {
+      const gw = await getGateway(db, shop.id);
+      if (!gw) throw new UserError("Conecte o Asaas em Planos e cobranças → Cartão de crédito para receber no cartão.");
+      const cfg = gatewayConfig(gw);
+      const [[p], [client]] = await Promise.all([
+        db.select().from(plans).where(mine(plans, x.planId)).limit(1),
+        db.select().from(clients).where(mine(clients, x.clientId)).limit(1),
+      ]);
+      if (!p || !client) throw new UserError("Plano ou cliente não encontrado.");
+      const cpf = onlyDigits(cpfInput || client.cpf || "");
+      if (!validCpf(cpf)) throw new UserError("Para cobrar no cartão, informe um CPF válido do cliente.");
+      try {
+        let customer = client.gatewayCustomerId;
+        if (!customer) {
+          customer = (await createCustomer(cfg, { name: client.name, cpf, phone: client.phone, email: client.email, ref: client.id })).id;
+        }
+        await db.update(clients).set({ cpf, gatewayCustomerId: customer }).where(mine(clients, client.id));
+        const created = await createCardSubscription(cfg, { customer, valueCents: p.priceCents, nextDueDate: firstDue.slice(0, 10), description: `${p.name} · ${shop.name}`, ref: x.id });
+        const url = await openInvoiceUrl(cfg, created.id);
+        await db.update(subscriptions).set({ payMode: "cartao", gatewaySubId: created.id, payUrl: url }).where(mine(subscriptions, x.id));
+        if (url && canContact(client)) await sendManual(db, shop.id, client.id, cardLinkMessage(client.name.split(" ")[0], p.name, p.priceCents, url));
+        return url;
+      } catch (e) {
+        if (e instanceof UserError) throw e;
+        throw new UserError(e instanceof Error ? e.message : "O Asaas recusou a assinatura.");
       }
     };
 
@@ -406,25 +470,75 @@ export async function POST(req: Request) {
         ]);
         if (!p || p.removedAt) throw new UserError("Plano não encontrado.");
         if (current.some((x) => subStatus(x, Date.now()) !== "cancelado")) throw new UserError("Esse cliente já tem um plano ativo.");
+        if (input.payMode === "cartao" && !(await getGateway(db, shop.id))) throw new UserError("A barbearia ainda não recebe cartão pelo app. Escolha pagar no balcão.");
+        const subId = uuid();
         await db.insert(subscriptions).values({
-          id: uuid(), shopId: shop.id, clientId, planId: p.id, startedAt: nowIso, renewsAt: addMonth(nowIso),
-          lastPaidAt: viewer.role === "cliente" ? null : nowIso, status: "ativo",
+          id: subId, shopId: shop.id, clientId, planId: p.id, startedAt: nowIso, renewsAt: addMonth(nowIso),
+          lastPaidAt: null, status: "ativo", payMode: input.payMode,
         });
+        const [x] = await db.select().from(subscriptions).where(mine(subscriptions, subId)).limit(1);
+        if (input.payMode === "cartao") {
+          try { await startCard(x, input.cpf, nowIso); }
+          catch (e) { await db.delete(subscriptions).where(mine(subscriptions, subId)); throw e; }
+        } else if (input.method && viewer.role !== "cliente") {
+          await payAtCounter(x, input.method);
+        }
         break;
       }
       case "registrar_pagamento": {
         const [x] = await db.select().from(subscriptions).where(mine(subscriptions, input.subscriptionId)).limit(1);
         if (!x || x.status === "cancelado") throw new UserError("Assinatura não encontrada.");
-        // Paga o ciclo: a próxima cobrança vai um mês para frente.
-        await db.batch([
-          db.update(subscriptions).set({ renewsAt: addMonth(x.renewsAt), lastPaidAt: nowIso }).where(mine(subscriptions, x.id)),
-          // A cobrança aberta desse ciclo também fica paga.
-          db.update(charges).set({ status: "pago", paidAt: nowIso }).where(and(eq(charges.shopId, shop.id), eq(charges.subscriptionId, x.id), eq(charges.status, "pendente"), eq(charges.dueAt, x.renewsAt))),
-        ]);
+        await payAtCounter(x, input.method);
         break;
       }
-      case "cancelar_assinatura":
+      case "assinatura_cartao": {
+        const [x] = await db.select().from(subscriptions).where(mine(subscriptions, input.subscriptionId)).limit(1);
+        if (!x || x.status === "cancelado") throw new UserError("Assinatura não encontrada.");
+        if (viewer.role === "cliente" && x.clientId !== viewer.clientId) throw new UserError("Essa assinatura não é sua.");
+        if (x.gatewaySubId) throw new UserError("Essa assinatura já está no cartão.");
+        // Quem já pagou este mês começa a pagar no cartão na próxima renovação.
+        await startCard(x, input.cpf, x.lastPaidAt ? x.renewsAt : nowIso);
+        break;
+      }
+      case "reenviar_link_cartao": {
+        const [x] = await db.select().from(subscriptions).where(mine(subscriptions, input.subscriptionId)).limit(1);
+        const gw = await getGateway(db, shop.id);
+        if (!x?.gatewaySubId || !gw) throw new UserError("Essa assinatura não está no cartão.");
+        const url = await openInvoiceUrl(gatewayConfig(gw), x.gatewaySubId).catch(() => x.payUrl);
+        if (!url) throw new UserError("Não há fatura em aberto: o cartão já está em dia.");
+        const [[p], [client]] = await Promise.all([db.select().from(plans).where(mine(plans, x.planId)).limit(1), db.select().from(clients).where(mine(clients, x.clientId)).limit(1)]);
+        await db.update(subscriptions).set({ payUrl: url }).where(mine(subscriptions, x.id));
+        if (p && client) await sendManual(db, shop.id, client.id, cardLinkMessage(client.name.split(" ")[0], p.name, p.priceCents, url));
+        break;
+      }
+      case "cancelar_assinatura": {
+        const [x] = await db.select().from(subscriptions).where(mine(subscriptions, input.subscriptionId)).limit(1);
+        if (x?.gatewaySubId) {
+          const gw = await getGateway(db, shop.id);
+          if (gw) { try { await cancelSubscription(gatewayConfig(gw), x.gatewaySubId); } catch (e) { throw new UserError(`Não deu para cancelar no Asaas: ${e instanceof Error ? e.message : "erro"}`); } }
+        }
         await db.update(subscriptions).set({ status: "cancelado" }).where(mine(subscriptions, input.subscriptionId));
+        break;
+      }
+      case "gateway_salvar": {
+        const cfg = { apiKey: input.apiKey, env: input.env };
+        try { await checkKey(cfg); } catch (e) { throw new UserError(e instanceof Error ? e.message : "Chave do Asaas inválida."); }
+        const current = await getGateway(db, shop.id);
+        const webhookToken = current?.webhookToken ?? (uuid() + uuid()).replace(/-/g, "");
+        let webhookOk = false, lastError: string | null = null;
+        try {
+          await createWebhook(cfg, `${new URL(req.url).origin}/api/pagamentos/asaas?s=${webhookToken}`, webhookToken, email ?? "");
+          webhookOk = true;
+        } catch (e) {
+          lastError = `Webhook: ${e instanceof Error ? e.message : "erro"}`;
+        }
+        const values = { provider: "asaas", env: input.env, apiKey: input.apiKey, webhookOk, lastError, updatedAt: nowIso };
+        if (current) await db.update(paymentGateways).set(values).where(eq(paymentGateways.shopId, shop.id));
+        else await db.insert(paymentGateways).values({ shopId: shop.id, webhookToken, ...values });
+        break;
+      }
+      case "gateway_desconectar":
+        await db.delete(paymentGateways).where(eq(paymentGateways.shopId, shop.id));
         break;
       case "salvar_expediente":
         await db.update(professionals).set({ workHours: JSON.stringify(input.hours) }).where(mine(professionals, input.professionalId));
@@ -517,6 +631,14 @@ export async function POST(req: Request) {
         ]);
         const chargeId = uuid();
         const description = `${p.name} · vence ${x.renewsAt.slice(0, 10).split("-").reverse().join("/")}`;
+        if (x.payMode === "cartao") throw new UserError("Essa assinatura é no cartão: o Asaas cobra sozinho.");
+        if (settings.billingProvider === "simulado" || settings.billingProvider === "balcao") {
+          // Pago no balcão: cobrança em aberto + lembrete pelo WhatsApp.
+          await db.insert(charges).values({ id: chargeId, shopId: shop.id, clientId: client.id, subscriptionId: x.id, amountCents: p.priceCents, description, status: "pendente",
+            dueAt: x.renewsAt, provider: "balcao", createdAt: nowIso });
+          if (canContact(client)) await sendManual(db, shop.id, client.id, counterReminder(client.name.split(" ")[0], p.name, p.priceCents, x.renewsAt, shop.name));
+          break;
+        }
         const created = await createCharge(settings.billingProvider as ProviderName, { id: chargeId, amountCents: p.priceCents, description, dueAt: x.renewsAt, customer: { name: client.name, phone: client.phone, email: client.email } });
         await db.insert(charges).values({ id: chargeId, shopId: shop.id, clientId: client.id, subscriptionId: x.id, amountCents: p.priceCents, description, status: "pendente",
           dueAt: x.renewsAt, provider: settings.billingProvider, providerId: created.providerId, pixCode: created.pixCode, payUrl: created.payUrl, createdAt: nowIso });
