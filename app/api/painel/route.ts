@@ -11,6 +11,7 @@ import { createCharge, type ProviderName } from "../../../lib/payments";
 import { parseHours, slotProblem, type Block } from "../../../lib/crm/schedule";
 import { sql } from "drizzle-orm";
 import { crmMessages, paymentGateways, whatsappConnections } from "../../../db/schema";
+import { identify, type Identity } from "../../../lib/auth/session";
 import { cancelSubscription, checkKey, createCardSubscription, createCustomer, createWebhook, onlyDigits, openInvoiceUrl, validCpf } from "../../../lib/payments/asaas";
 import { gatewayConfig, getGateway, publicGateway } from "../../../lib/payments/gateway";
 import { cardLinkMessage, counterReminder, receiptMessage, renewAfterPayment, type PayMethod } from "../../../lib/crm/billing";
@@ -19,7 +20,7 @@ import { disconnect as zapiDisconnect, sendText as zapiSendText, setReceivedWebh
 import { addMonth, can, coverage, parsePlanRow, scope, subStatus, type Role, type Viewer } from "../../../lib/crm/access";
 import { canContact, TRIGGERS, type RuleTrigger } from "../../../lib/crm/engine";
 import {
-  applyReply, createShop, getSettings, loadDashboard, resetWithDemo, resolveAccess, runAutomations, seedDemo, sendCampaign, sendManual, uuid,
+  accessFor, applyReply, createShop, getSettings, loadDashboard, resetWithDemo, runAutomations, seedDemo, sendCampaign, sendManual, uuid,
 } from "../../../lib/crm/store";
 
 const text = (max: number) => z.string().trim().min(1).max(max);
@@ -130,9 +131,7 @@ const actions = z.discriminatedUnion("action", [
 class UserError extends Error {}
 const ROLES: Role[] = ["dono", "recepcao", "barbeiro", "cliente"];
 
-function login(req: Request) {
-  return { user: req.headers.get("oai-authenticated-user-id"), email: req.headers.get("oai-authenticated-user-email") };
-}
+
 
 /** O dono pode ver o painel como outra área ("Ver como"), para conferir o que cada um enxerga. */
 function previewAs(real: Viewer, como: unknown, comoId: unknown): Viewer {
@@ -142,10 +141,11 @@ function previewAs(real: Viewer, como: unknown, comoId: unknown): Viewer {
   return { role, professionalId: role === "barbeiro" ? ref : null, clientId: role === "cliente" ? ref : null };
 }
 
-async function state(user: string, email: string | null, como?: unknown, comoId?: unknown) {
+async function state(id: Identity, como?: unknown, comoId?: unknown) {
   const db = getDb();
-  const access = await resolveAccess(db, user, email);
-  if (!access) return { shop: null };
+  const access = await accessFor(db, id);
+  // Conta da equipe sem barbearia: pode criar a sua (vira dono). Cliente sem cadastro: sai.
+  if (!access) return { shop: null, me: id.kind === "equipe" ? { name: id.name, email: id.email } : null };
   // Cada abertura do painel também roda o CRM, para nada ficar parado
   // enquanto não houver um agendador externo chamando /api/crm/run.
   await runAutomations(db, access.shop);
@@ -155,7 +155,8 @@ async function state(user: string, email: string | null, como?: unknown, comoId?
   const gw = await getGateway(db, access.shop.id);
   // O cliente só fica sabendo se dá para pagar no cartão; a chave nunca sai do servidor.
   const gateway = viewer.role === "dono" ? publicGateway(gw) : null;
-  return { ...scope(await loadDashboard(db, access.shop), viewer), realRole: access.viewer.role, whatsapp, gateway, cardEnabled: !!gw };
+  return { ...scope(await loadDashboard(db, access.shop), viewer), realRole: access.viewer.role, whatsapp, gateway, cardEnabled: !!gw,
+    slug: access.shop.slug ?? null, me: id.kind === "equipe" ? { name: id.name, email: id.email, viaChatGPT: id.viaChatGPT } : null };
 }
 
 function failure(error: unknown) {
@@ -169,19 +170,20 @@ function failure(error: unknown) {
 }
 
 export async function GET(req: Request) {
-  const { user, email } = login(req);
-  if (!user) return Response.json({ error: "Faça login para acessar o painel." }, { status: 401 });
+  const id = await identify(getDb(), req).catch(() => null);
+  if (!id) return Response.json({ error: "Faça login para acessar o painel." }, { status: 401 });
   const q = new URL(req.url).searchParams;
   try {
-    return Response.json(await state(user, email, q.get("como"), q.get("comoId")));
+    return Response.json(await state(id, q.get("como"), q.get("comoId")));
   } catch (error) {
     return failure(error);
   }
 }
 
 export async function POST(req: Request) {
-  const { user, email } = login(req);
-  if (!user) return Response.json({ error: "Faça login para acessar o painel." }, { status: 401 });
+  const id = await identify(getDb(), req).catch(() => null);
+  if (!id) return Response.json({ error: "Faça login para acessar o painel." }, { status: 401 });
+  const email = id.kind === "equipe" ? id.email : null;
   const origin = req.headers.get("origin");
   if (origin && origin !== new URL(req.url).origin) return Response.json({ error: "Origem inválida." }, { status: 403 });
   const body = await req.text();
@@ -198,11 +200,12 @@ export async function POST(req: Request) {
   try {
     const db = getDb();
     if (input.action === "criar_barbearia") {
-      if (await resolveAccess(db, user, email)) throw new UserError("Você já está numa barbearia.");
-      await createShop(db, user, input.name);
-      return Response.json(await state(user, email));
+      if (id.kind !== "equipe") throw new UserError("Entre com a conta da barbearia para criar uma.");
+      if (await accessFor(db, id)) throw new UserError("Você já está numa barbearia.");
+      await createShop(db, id.userId, input.name);
+      return Response.json(await state(id));
     }
-    const access = await resolveAccess(db, user, email);
+    const access = await accessFor(db, id);
     if (!access) throw new UserError("Cadastre sua barbearia primeiro.");
     const { shop } = access;
     const viewer = previewAs(access.viewer, raw._como, raw._comoId);
@@ -320,9 +323,15 @@ export async function POST(req: Request) {
       case "novo_profissional":
         await db.insert(professionals).values({ id: uuid(), shopId: shop.id, name: input.name, commissionPct: input.commissionPct ?? 40, email: input.email ?? null });
         break;
-      case "equipe_barbeiro":
-        await db.update(professionals).set({ commissionPct: input.commissionPct, email: input.email }).where(mine(professionals, input.professionalId));
+      case "equipe_barbeiro": {
+        const [pro] = await db.select().from(professionals).where(mine(professionals, input.professionalId)).limit(1);
+        if (!pro) throw new UserError("Barbeiro não encontrado.");
+        // Trocou o e-mail? A conta antiga perde o acesso; manda um convite novo.
+        const changed = (pro.email ?? "").toLowerCase() !== (input.email ?? "").toLowerCase();
+        await db.update(professionals).set({ commissionPct: input.commissionPct, email: input.email, ...(changed ? { userId: null } : {}) })
+          .where(mine(professionals, input.professionalId));
         break;
+      }
       case "convidar_recepcao":
         await db.insert(members).values({ id: uuid(), shopId: shop.id, name: input.name, email: input.email, role: "recepcao", createdAt: nowIso })
           .onConflictDoNothing();
@@ -695,7 +704,7 @@ export async function POST(req: Request) {
         await db.update(charges).set({ status: "cancelado" }).where(mine(charges, input.chargeId));
         break;
     }
-    return Response.json(await state(user, email, raw._como, raw._comoId));
+    return Response.json(await state(id, raw._como, raw._comoId));
   } catch (error) {
     return failure(error);
   }

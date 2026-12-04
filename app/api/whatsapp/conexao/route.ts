@@ -1,13 +1,13 @@
 // Conexão do WhatsApp da barbearia (só o dono): QR code, código pelo telefone e status.
 import { getDb } from "../../../../db";
-import { resolveAccess } from "../../../../lib/crm/store";
+import { identify } from "../../../../lib/auth/session";
+import { accessFor } from "../../../../lib/crm/store";
 import { credentials, getConnection, publicConnection, refreshStatus } from "../../../../lib/whatsapp/service";
 import { phoneCode, qrCode } from "../../../../lib/whatsapp/zapi";
 
 async function owner(req: Request) {
-  const user = req.headers.get("oai-authenticated-user-id");
-  if (!user) return null;
-  const access = await resolveAccess(getDb(), user, req.headers.get("oai-authenticated-user-email"));
+  const db = getDb();
+  const access = await accessFor(db, await identify(db, req));
   return access?.viewer.role === "dono" ? access.shop : null;
 }
 

@@ -22,6 +22,8 @@ export const barbershops = sqliteTable("barbershops", {
   id: text("id").primaryKey(),
   ownerUserId: text("owner_user_id").notNull().unique(),
   name: text("name").notNull(),
+  // Endereço do app dos clientes: barbermark.com.br/b/<slug>
+  slug: text("slug").unique(),
   timezone: text("timezone").notNull().default("America/Sao_Paulo"),
   createdAt: text("created_at").notNull(),
 });
@@ -66,6 +68,8 @@ export const professionals = sqliteTable("professionals", {
   commissionPct: integer("commission_pct").notNull().default(40),
   // E-mail de login do barbeiro na área do barbeiro (opcional).
   email: text("email"),
+  // Conta de login do barbeiro (preenchida quando ele aceita o convite).
+  userId: text("user_id"),
   // Expediente por dia da semana (JSON {"1":["09:00","19:00"], "0":null, ...}). Vazio = padrão.
   workHours: text("work_hours"),
 }, (t) => [index("professionals_shop_idx").on(t.shopId)]);
@@ -214,6 +218,8 @@ export const members = sqliteTable("members", {
   email: text("email").notNull(),
   name: text("name").notNull(),
   role: text("role").notNull().default("recepcao"),
+  // Conta de login ligada a este acesso (preenchida quando a pessoa aceita o convite).
+  userId: text("user_id"),
   createdAt: text("created_at").notNull(),
 }, (t) => [uniqueIndex("members_shop_email_idx").on(t.shopId, t.email)]);
 
@@ -324,4 +330,55 @@ export const whatsappConnections = sqliteTable("whatsapp_connections", {
   lastError: text("last_error"),
   connectedAt: text("connected_at"),
   updatedAt: text("updated_at").notNull(),
+});
+
+// ---------------------------------------------------------------------------
+// Login próprio do Barbermark
+// Equipe (dono, recepção, barbeiro): e-mail + senha. Cliente: WhatsApp + código.
+// ---------------------------------------------------------------------------
+export const users = sqliteTable("users", {
+  id: text("id").primaryKey(),
+  email: text("email").notNull().unique(),
+  name: text("name").notNull(),
+  // PBKDF2-SHA256: "pbkdf2$<iterações>$<sal base64>$<hash base64>"
+  passwordHash: text("password_hash").notNull(),
+  createdAt: text("created_at").notNull(),
+});
+
+// Sessão de login (cookie). Guardamos só o hash do token.
+export const sessions = sqliteTable("sessions", {
+  id: text("id").primaryKey(),
+  // equipe | cliente
+  kind: text("kind").notNull(),
+  userId: text("user_id"),
+  shopId: text("shop_id"),
+  clientId: text("client_id"),
+  expiresAt: text("expires_at").notNull(),
+  createdAt: text("created_at").notNull(),
+}, (t) => [index("sessions_user_idx").on(t.userId)]);
+
+// Código de 6 dígitos que o cliente recebe no WhatsApp para entrar.
+export const loginCodes = sqliteTable("login_codes", {
+  id: text("id").primaryKey(),
+  shopId: text("shop_id").notNull(),
+  phone: text("phone").notNull(),
+  codeHash: text("code_hash").notNull(),
+  attempts: integer("attempts").notNull().default(0),
+  expiresAt: text("expires_at").notNull(),
+  usedAt: text("used_at"),
+  createdAt: text("created_at").notNull(),
+}, (t) => [index("login_codes_phone_idx").on(t.shopId, t.phone)]);
+
+// Convite da equipe: o dono gera o link, a pessoa cria a senha.
+export const invites = sqliteTable("invites", {
+  id: text("id").primaryKey(), // hash do token
+  shopId: text("shop_id").notNull(),
+  // recepcao | barbeiro
+  role: text("role").notNull(),
+  // id do members (recepção) ou do professionals (barbeiro)
+  refId: text("ref_id").notNull(),
+  email: text("email").notNull(),
+  expiresAt: text("expires_at").notNull(),
+  usedAt: text("used_at"),
+  createdAt: text("created_at").notNull(),
 });

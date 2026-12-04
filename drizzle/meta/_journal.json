@@ -78,6 +78,13 @@
       "when": 1796342050931,
       "tag": "0010_cartao_balcao",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "6",
+      "when": 1796342674105,
+      "tag": "0011_login_proprio",
+      "breakpoints": true
     }
   ]
 }

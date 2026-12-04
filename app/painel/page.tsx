@@ -26,7 +26,7 @@ type Client = {
   visits: number; lastVisit: string | null; intervalDays: number | null; returnDueAt: string | null; email?: string | null; cpf?: string | null;
 };
 type Service = { id: string; name: string; durationMin: number; priceCents: number; removedAt?: string | null };
-type Professional = { id: string; name: string; removedAt?: string | null; commissionPct?: number; email?: string | null; workHours?: string | null };
+type Professional = { id: string; name: string; removedAt?: string | null; commissionPct?: number; email?: string | null; workHours?: string | null; userId?: string | null };
 const current = <T extends { removedAt?: string | null }>(rows: T[]) => rows.filter((r) => !r.removedAt);
 type Appointment = {
   id: string; clientId: string; startsAt: string; status: string; serviceId: string; professionalId: string;
@@ -74,7 +74,7 @@ function usageText(sub: Sub, plan: Plan | undefined, services: Service[], appoin
 type Sub = { id: string; clientId: string; planId: string; planName: string; startedAt: string; renewsAt: string; lastPaidAt: string | null; status: string;
   payMode?: string; gatewaySubId?: string | null; payUrl?: string | null };
 type RuleRow = { id: string; name: string; trigger: RuleTrigger; offset: number; serviceId: string | null; professionalId: string | null; message: string; enabled: boolean };
-type Member = { id: string; name: string; email: string; role: string };
+type Member = { id: string; name: string; email: string; role: string; userId?: string | null };
 type Wait = { id: string; clientId: string; serviceId: string; professionalId: string | null; day: string; fromTime: string; toTime: string; status: string };
 type Product = { id: string; name: string; priceCents: number; costCents: number; stock: number; minStock: number; removedAt?: string | null };
 type Move = { id: string; productId: string; kind: string; qty: number; unitCents: number; costCents: number; clientId: string | null; appointmentId: string | null; professionalId: string | null; paymentMethod: string | null; at: string };
@@ -89,6 +89,7 @@ type Dashboard = {
   plans: Plan[]; subscriptions: Sub[]; rules: RuleRow[]; members: Member[];
   blocks: Block[]; waitlist: Wait[]; products: Product[]; stockMoves: Move[]; charges: Charge[];
   viewer: Viewer; realRole: Role; whatsapp?: WaConnection; gateway?: Gateway; cardEnabled?: boolean;
+  slug?: string | null; me?: { name: string; email: string; viaChatGPT?: boolean } | null;
 };
 type Act = (payload: Record<string, unknown>, success?: string) => Promise<Dashboard | false>;
 type View = "inicio" | "agenda" | "conversas" | "clientes" | "campanhas" | "automacoes" | "planos" | "produtos" | "financeiro" | "cadastros" | "whatsapp";
@@ -237,7 +238,8 @@ export default function Painel() {
     return <Shell><section className="pn-card pn-narrow glow">
       <span className="eyebrow">Painel da barbearia</span>
       <h1>Entre para abrir sua agenda e o CRM.</h1>
-      <a className="cta" href="/signin-with-chatgpt?return_to=/painel">Entrar</a>
+      <a className="cta" href="/entrar">Entrar</a>
+      <p className="pn-sub">Primeira vez? <a className="au-link" href="/criar-conta">Crie a conta da sua barbearia</a>.</p>
     </section></Shell>;
   }
   if (status === "erro" || !data) return <Shell><p className="pn-alert">{error}</p></Shell>;
@@ -257,7 +259,7 @@ export default function Painel() {
   const props = { data, busy, act, now, openChat, setView, say };
   const role = data.viewer?.role ?? "dono";
   const viewAs = data.realRole === "dono" ? <ViewAs roster={roster} como={como} onChange={switchTo} /> : null;
-  if (role === "cliente") return <Shell>{viewAs}<ClientApp {...props} /><Toast toast={toast} /></Shell>;
+  if (role === "cliente") return <Shell>{viewAs}<ClientApp {...props} />{!viewAs && <div className="pn-logout-float"><Logout /></div>}<Toast toast={toast} /></Shell>;
   const views = VIEWS.filter((v) => v.roles.includes(role));
   const shown = views.some((v) => v.id === view) ? view : "inicio";
   const replies = data.messages.filter((m) => (m.reply && m.repliedAt && now - Date.parse(m.repliedAt) < DAY) || (m.kind === "cliente" && now - Date.parse(m.sentAt) < DAY)).length;
@@ -275,6 +277,7 @@ export default function Painel() {
           </button>)}
         </nav>
         {role !== "barbeiro" && <button type="button" className="pn-run" disabled={busy} onClick={() => act({ action: "rodar_crm" }, "CRM verificado.")}><Icon name="bolt" /> Rodar CRM agora</button>}
+        <Logout />
         <p className="pn-sim">{data.whatsapp?.status === "conectado" && data.whatsapp.provider !== "simulado" ? "As mensagens saem pelo WhatsApp da barbearia e as respostas chegam em Conversas." : "Modo de teste: as mensagens aparecem aqui como se fossem pelo WhatsApp. Conecte o número em “Conectar WhatsApp”."}</p>
       </aside>
       <main className={"pn-main" + (shown === "conversas" ? " fixed" : "")} key={shown + role}>
@@ -292,11 +295,64 @@ export default function Painel() {
         {shown === "whatsapp" && <WhatsApp {...props} />}
       </main>
     </div>
+    {!viewAs && <div className="pn-logout-float m"><Logout /></div>}
     <Toast toast={toast} />
   </Shell>;
 }
 
 type Props = { data: Dashboard; busy: boolean; act: Act; now: number; openChat: (id: string) => void; setView: (v: View) => void; say: (text: string, bad?: boolean) => void };
+
+function Logout() {
+  const [busy, setBusy] = useState(false);
+  return <button type="button" className="pn-logout" disabled={busy} onClick={async () => {
+    setBusy(true);
+    const res = await fetch("/api/auth/equipe", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ acao: "sair" }) }).catch(() => null);
+    if (res && res.status === 501) { setBusy(false); return; } // link de teste: não tem login
+    location.href = "/entrar";
+  }}><Icon name="lock" /> {busy ? "Saindo…" : "Sair"}</button>;
+}
+
+/** Gera o link de convite (7 dias) e oferece copiar ou mandar pelo WhatsApp. */
+function InviteLink({ role, refId, name, email, linked, say }: { role: "recepcao" | "barbeiro"; refId: string; name: string; email?: string | null; linked: boolean; say: Props["say"] }) {
+  const [link, setLink] = useState("");
+  const [busy, setBusy] = useState(false);
+  if (!email) return <small className="pn-muted">Cadastre o e-mail para mandar o acesso</small>;
+  const make = async () => {
+    setBusy(true);
+    try {
+      const res = await fetch("/api/auth/convite", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ role, refId }) });
+      const body = await res.json().catch(() => ({})) as { link?: string; error?: string };
+      if (!res.ok || !body.link) throw new Error(body.error ?? "Não deu para gerar o convite.");
+      setLink(body.link);
+    } catch (e) { say(e instanceof Error ? e.message : "Não deu para gerar o convite.", true); } finally { setBusy(false); }
+  };
+  if (!link) return <button type="button" className="mini" disabled={busy} onClick={make}><Icon name="lock" /> {busy ? "Gerando…" : linked ? "Novo link de acesso" : "Gerar link de acesso"}</button>;
+  const text = `Oi, ${name.split(" ")[0]}! Esse é o seu acesso ao painel da barbearia. Abra o link e crie sua senha (vale por 7 dias): ${link}`;
+  return <span className="pn-actions">
+    <button type="button" className="mini" onClick={() => { navigator.clipboard?.writeText(link).then(() => say("Link copiado.")).catch(() => say("Copie o link: " + link)); }}><Icon name="copy" /> Copiar</button>
+    <a className="mini" href={`https://wa.me/?text=${encodeURIComponent(text)}`} target="_blank" rel="noreferrer"><Icon name="chat" /> Mandar no WhatsApp</a>
+  </span>;
+}
+
+function AccessBadge({ linked }: { linked: boolean }) {
+  return <em className={"pn-access" + (linked ? " on" : "")}>{linked ? "acesso ativo" : "sem acesso ainda"}</em>;
+}
+
+function ClientAppLink({ slug, say }: { slug: string; say: Props["say"] }) {
+  const url = `${typeof location === "undefined" ? "" : location.origin}/b/${slug}`;
+  const text = `Agora dá para marcar seu horário pelo nosso app, é só entrar com o seu WhatsApp: ${url}`;
+  return <section className="pn-card glow">
+    <div className="pn-card-head"><div><small>Para os clientes</small><strong>App da barbearia</strong></div></div>
+    <p className="pn-muted small">O cliente abre esse link, digita o WhatsApp e recebe um código no WhatsApp da barbearia. Não precisa de senha. Coloque no Instagram, no balcão e na mensagem de boas-vindas.</p>
+    <div className="pn-applink"><code>{url}</code>
+      <span className="pn-actions">
+        <button type="button" className="mini" onClick={() => { navigator.clipboard?.writeText(url).then(() => say("Link copiado.")).catch(() => say("Copie o link: " + url)); }}><Icon name="copy" /> Copiar</button>
+        <a className="mini" href={`https://wa.me/?text=${encodeURIComponent(text)}`} target="_blank" rel="noreferrer"><Icon name="chat" /> Divulgar</a>
+        <a className="mini" href={`/b/${slug}`} target="_blank" rel="noreferrer"><Icon name="eye" /> Abrir</a>
+      </span>
+    </div>
+  </section>;
+}
 
 function Shell({ children }: { children: ReactNode }) {
   return <div className="pn"><Effects />{children}</div>;
@@ -1095,7 +1151,7 @@ function Rule({ n, trigger, title, on, toggle, sent, preview, children }: { n: s
 // ---------------------------------------------------------------------------
 // Serviços e equipe
 // ---------------------------------------------------------------------------
-function Cadastros({ data, busy, act }: Props) {
+function Cadastros({ data, busy, act, say }: Props) {
   const services = current(data.services);
   const team = current(data.professionals);
   const oldServices = data.services.filter((x) => x.removedAt);
@@ -1135,8 +1191,9 @@ function Cadastros({ data, busy, act }: Props) {
         <div className="pn-card-head"><div><small>{team.length} barbeiros</small><strong>Equipe</strong></div></div>
         <ul className="pn-services">{team.map((p) => {
           const done = data.appointments.filter((a) => a.professionalId === p.id && a.status === "concluido").length;
-          return <li key={p.id}><span className="avatar sm">{initials(p.name)}</span><div><b>{p.name}</b><small>{done} atendimentos · comissão {p.commissionPct ?? 40}%{p.email ? ` · entra com ${p.email}` : ""}</small></div>
-            <button type="button" className="mini" onClick={() => setHoursOf(p)}><Icon name="clock" /> Expediente</button>
+          return <li key={p.id}><span className="avatar sm">{initials(p.name)}</span><div className="pn-person"><b>{p.name}</b><small>{done} atendimentos · comissão {p.commissionPct ?? 40}%{p.email ? ` · ${p.email}` : ""}</small>
+              <span className="pn-access-row"><AccessBadge linked={!!p.userId} /><InviteLink role="barbeiro" refId={p.id} name={p.name} email={p.email} linked={!!p.userId} say={say} /></span></div>
+            <button type="button" className="pn-icon-btn sm" aria-label={`Expediente de ${p.name}`} title="Expediente" onClick={() => setHoursOf(p)}><Icon name="clock" /></button>
             <button type="button" className="pn-icon-btn sm" aria-label={`Editar ${p.name}`} title="Comissão e login" onClick={() => setPro(p)}><Icon name="edit" /></button>
             {confirm === p.id
               ? <span className="pn-actions"><button type="button" className="mini danger" disabled={busy} onClick={async () => { if (await act({ action: "remover_profissional", professionalId: p.id }, `${p.name} saiu da equipe. O histórico continua.`)) setConfirm(null); }}>Remover</button><button type="button" className="mini" onClick={() => setConfirm(null)}>Não</button></span>
@@ -1157,10 +1214,11 @@ function Cadastros({ data, busy, act }: Props) {
     </div>
     <section className="pn-card glow">
       <div className="pn-card-head"><div><small>Quem atende o balcão</small><strong>Recepção</strong></div></div>
-      <p className="pn-muted small">A recepção vê agenda, clientes, conversas, campanhas e planos. Não vê o financeiro e não mexe em equipe, serviços e automações.</p>
-      <ul className="pn-services">{data.members.map((m) => <li key={m.id}><span className="avatar sm">{initials(m.name)}</span><div><b>{m.name}</b><small>entra com {m.email}</small></div>
+      <p className="pn-muted small">Cadastre a pessoa, toque em <b>Gerar link de acesso</b> e mande pelo WhatsApp. Ela cria a própria senha. A recepção vê agenda, clientes, conversas, campanhas e planos. Não vê o financeiro e não mexe em equipe, serviços e automações.</p>
+      <ul className="pn-services">{data.members.map((m) => <li key={m.id}><span className="avatar sm">{initials(m.name)}</span><div className="pn-person"><b>{m.name}</b><small>{m.email}</small>
+        <span className="pn-access-row"><AccessBadge linked={!!m.userId} /><InviteLink role="recepcao" refId={m.id} name={m.name} email={m.email} linked={!!m.userId} say={say} /></span></div>
         <button type="button" className="mini danger" disabled={busy} onClick={() => act({ action: "remover_membro", memberId: m.id }, `${m.name} não acessa mais o painel.`)}>Remover</button></li>)}</ul>
-      <form className="pn-form pn-inline-form" onSubmit={async (e) => { e.preventDefault(); const form = e.currentTarget; if (await act({ action: "convidar_recepcao", name: field(e, "name"), email: field(e, "email") }, "Acesso da recepção criado.")) form.reset(); }}>
+      <form className="pn-form pn-inline-form" onSubmit={async (e) => { e.preventDefault(); const form = e.currentTarget; if (await act({ action: "convidar_recepcao", name: field(e, "name"), email: field(e, "email") }, "Recepção cadastrada. Agora gere o link de acesso e mande para ela.")) form.reset(); }}>
         <div className="pn-pair">
           <label>Nome<input id="mb-name" name="name" required maxLength={80} /></label>
           <label>E-mail de login<input id="mb-email" name="email" type="email" required maxLength={200} /></label>
@@ -1168,6 +1226,7 @@ function Cadastros({ data, busy, act }: Props) {
         <button className="cta" disabled={busy}><Icon name="plus" /> Dar acesso à recepção</button>
       </form>
     </section>
+    {data.slug && <ClientAppLink slug={data.slug} say={say} />}
     <Reset busy={busy} act={act} />
     {hoursOf && <ScheduleForm data={data} pro={hoursOf} busy={busy} act={act} onClose={() => setHoursOf(null)} />}
     {pro && <Drawer title={pro.name} onClose={closePro}>
@@ -1177,7 +1236,7 @@ function Cadastros({ data, busy, act }: Props) {
       }}>
         <label>Comissão sobre o valor cobrado (%)<input id="pe-pct" name="pct" type="number" min={0} max={100} defaultValue={pro.commissionPct ?? 40} required /></label>
         <label>E-mail de login na área do barbeiro<input id="pe-email" name="email" type="email" maxLength={200} defaultValue={pro.email ?? ""} placeholder="opcional" /></label>
-        <p className="pn-muted small">Com o e-mail, {pro.name} entra no painel e vê só a própria agenda, os próprios atendimentos e a comissão.</p>
+        <p className="pn-muted small">Com o e-mail cadastrado, gere o link de acesso na lista da equipe e mande para {pro.name}. No painel, {pro.name} vê só a própria agenda, os próprios atendimentos e a comissão. Trocar o e-mail tira o acesso da conta antiga.</p>
         <button className="cta" disabled={busy}>Salvar</button>
       </form>
     </Drawer>}
@@ -1209,6 +1268,7 @@ function ViewAs({ roster, como, onChange }: { roster: Roster; como: { role: Role
     {(["dono", "recepcao", "barbeiro", "cliente"] as Role[]).map((r) => <button key={r} type="button" className={"pn-chip" + (como.role === r ? " on" : "")} onClick={() => pick(r)}>{ROLE_LABEL[r]}</button>)}
     {como.role === "barbeiro" && <select id="va-pro" aria-label="Qual barbeiro" value={como.id ?? ""} onChange={(e) => onChange({ role: "barbeiro", id: e.target.value })}>{roster.pros.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select>}
     {como.role === "cliente" && <select id="va-client" aria-label="Qual cliente" value={como.id ?? ""} onChange={(e) => onChange({ role: "cliente", id: e.target.value })}>{roster.clients.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select>}
+    <span className="pn-viewas-out"><Logout /></span>
   </div>;
 }
 

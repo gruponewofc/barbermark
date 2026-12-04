@@ -650,6 +650,13 @@ window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     await ref.update({ polls, status: "aguardando" });
     return json({ connection: conn(wa), qr: fakeQr() });
   }
+  if (url.includes("/api/auth/equipe")) return json({ error: "No link de teste não tem login." }, 501);
+  if (url.includes("/api/auth/convite")) {
+    // Simulação: gera um link de exemplo (no app de verdade ele vale 7 dias).
+    const body = JSON.parse(String(init?.body ?? "{}"));
+    const token = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("");
+    return json({ link: `${location.origin}/convite/teste-${token}`, role: body.role });
+  }
   if (!url.includes("/api/painel")) return realFetch(input, init);
   const db = await dbPromise;
   const user = await userPromise;

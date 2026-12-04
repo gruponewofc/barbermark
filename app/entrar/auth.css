@@ -1,0 +1,26 @@
+/* Telas de login */
+.au{display:grid;place-items:start center;padding:6vh 16px 48px}
+.au-box{position:relative;z-index:1;width:100%;max-width:440px;display:grid;gap:18px}
+.au-box.wide{max-width:560px}
+.au-logo{justify-self:center;margin-bottom:6px}
+.au-card{border:1px solid #232a20;border-radius:20px;background:#0b0e0ae6;-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);padding:24px;display:grid;gap:16px}
+.au-card h1{font-size:clamp(24px,5vw,30px);line-height:1.1;margin:0;letter-spacing:-.02em}
+.au-card p{margin:0;color:var(--sub);font-size:14.5px;line-height:1.5}
+.au-tabs{display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:5px;border-radius:14px;background:#0f140d;border:1px solid #232a20}
+.au-tabs button{display:flex;align-items:center;justify-content:center;gap:8px;min-height:44px;border:0;border-radius:10px;background:transparent;color:var(--sub);font:inherit;font-weight:750;font-size:14px;cursor:pointer;transition:background .2s,color .2s}
+.au-tabs button.on{background:#1b2a10;color:var(--green);box-shadow:inset 0 0 0 1px #3f7a17}
+.au-error{display:flex;gap:8px;align-items:center;margin:0;padding:10px 12px;border-radius:12px;background:#2e1714;border:1px solid #5a2a24;color:#ffd6cf;font-size:13.5px}
+.au-ok{padding:10px 12px;border-radius:12px;background:#14210b;border:1px solid #3f7a17;color:var(--green);font-size:13.5px}
+.au-pass{display:flex;gap:8px;align-items:center}
+.au-pass input{flex:1}
+.au-hint{color:var(--sub);font-weight:500;font-size:12px}
+.au-foot{text-align:center;color:var(--sub);font-size:13.5px}
+.au-foot a,.au-link{color:var(--green);font-weight:700}
+.au-code{font:800 28px/1 ui-monospace,monospace;letter-spacing:.35em;text-align:center}
+.au-who{display:grid;gap:10px}
+.au-who li{display:flex;gap:10px;align-items:flex-start;color:var(--sub);font-size:13.5px}
+.au-who svg{flex:none;margin-top:2px;color:var(--green)}
+.au-who b{color:var(--ink)}
+.au-search{display:grid;gap:8px}
+.au-search a{display:flex;justify-content:space-between;align-items:center;padding:12px 14px;border-radius:12px;border:1px solid #2b3823;background:#0f140d;color:var(--ink);font-weight:700}
+.au-search a:hover{border-color:var(--green)}

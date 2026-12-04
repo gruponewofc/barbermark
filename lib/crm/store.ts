@@ -12,6 +12,8 @@ import { counterReminder, planCharges } from "./billing";
 import { longDayLabel, waitlistMatches, waitlistMessage, type Block } from "./schedule";
 import { parsePlanRow, subStatus, type Viewer } from "./access";
 import { buildDemo } from "./demo";
+import { slugify } from "../auth/crypto";
+import type { Identity } from "../auth/session";
 import {
   canContact, DEFAULT_TEMPLATES, planAutomations, planCampaign, planRules, returnInfo, visitChain,
   type Appointment, type AppointmentStatus, type PlannedMessage, type Rule, type Segment, type Settings, type Shop,
@@ -46,10 +48,47 @@ export async function resolveAccess(db: Db, userId: string, email: string | null
   return null;
 }
 
+/** Endereço único do app dos clientes (barbearia-do-caio, barbearia-do-caio-2…). */
+export async function uniqueSlug(db: Db, name: string) {
+  const base = slugify(name);
+  const taken = new Set((await db.select({ slug: barbershops.slug }).from(barbershops)).map((r) => r.slug));
+  if (!taken.has(base)) return base;
+  for (let i = 2; ; i++) if (!taken.has(`${base}-${i}`)) return `${base}-${i}`;
+}
+
+/**
+ * O papel de quem entrou sai do cadastro, nunca de uma escolha na tela:
+ * criou a barbearia = dono; aceitou convite da recepção = recepção;
+ * aceitou convite de barbeiro = barbeiro; entrou pelo WhatsApp = cliente.
+ */
+export async function accessFor(db: Db, id: Identity | null): Promise<{ shop: Shop & { slug?: string | null }; viewer: Viewer } | null> {
+  if (!id) return null;
+  if (id.kind === "cliente") {
+    const [[shop], [client]] = await Promise.all([
+      db.select().from(barbershops).where(eq(barbershops.id, id.shopId)).limit(1),
+      db.select({ id: clients.id }).from(clients).where(and(eq(clients.id, id.clientId), eq(clients.shopId, id.shopId))).limit(1),
+    ]);
+    return shop && client ? { shop, viewer: { role: "cliente", clientId: client.id } } : null;
+  }
+  const own = await getShopForUser(db, id.userId);
+  if (own) {
+    if (!own.slug) { own.slug = await uniqueSlug(db, own.name); await db.update(barbershops).set({ slug: own.slug }).where(eq(barbershops.id, own.id)); }
+    return { shop: own, viewer: { role: "dono" } };
+  }
+  const byShop = async (shopId: string) => (await db.select().from(barbershops).where(eq(barbershops.id, shopId)).limit(1))[0];
+  const [member] = await db.select().from(members).where(eq(members.userId, id.userId)).limit(1);
+  if (member) return { shop: await byShop(member.shopId), viewer: { role: "recepcao" } };
+  const [pro] = await db.select().from(professionals).where(and(eq(professionals.userId, id.userId), isNull(professionals.removedAt))).limit(1);
+  if (pro) return { shop: await byShop(pro.shopId), viewer: { role: "barbeiro", professionalId: pro.id } };
+  // Só na hospedagem do ChatGPT o e-mail vem verificado; no login próprio, só vale convite aceito.
+  return id.viaChatGPT ? resolveAccess(db, id.userId, id.email) : null;
+}
+
 export async function createShop(db: Db, userId: string, name: string) {
   const id = uuid();
+  const slug = await uniqueSlug(db, name);
   await db.batch([
-    db.insert(barbershops).values({ id, ownerUserId: userId, name, createdAt: new Date().toISOString() }).onConflictDoNothing(),
+    db.insert(barbershops).values({ id, ownerUserId: userId, name, slug, createdAt: new Date().toISOString() }).onConflictDoNothing(),
     db.insert(crmSettings).values({
       shopId: id,
       reminderTemplate: DEFAULT_TEMPLATES.reminder,

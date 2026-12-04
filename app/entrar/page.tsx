@@ -1,0 +1,61 @@
+"use client";
+
+// Porta de entrada única. A pessoa só diz se é da barbearia ou cliente;
+// o papel (dono, recepção, barbeiro) o sistema descobre pelo cadastro.
+import Link from "next/link";
+import { useEffect, useState } from "react";
+import { Icon } from "../effects";
+import { AuthShell, ErrorLine, formValue, PasswordInput, post, useSubmit } from "./auth-ui";
+
+type Found = { name: string; slug: string };
+
+export default function Entrar() {
+  const [tab, setTab] = useState<"equipe" | "cliente">("equipe");
+  const { busy, error, run } = useSubmit();
+  const [q, setQ] = useState("");
+  const [found, setFound] = useState<Found[]>([]);
+
+  useEffect(() => {
+    if (q.trim().length < 3) return;
+    const t = setTimeout(async () => {
+      const res = await fetch(`/api/auth/cliente?busca=${encodeURIComponent(q.trim())}`).catch(() => null);
+      const body = await res?.json().catch(() => null) as { shops?: Found[] } | null;
+      setFound(body?.shops ?? []);
+    }, 300);
+    return () => clearTimeout(t);
+  }, [q]);
+
+  return <AuthShell>
+    <div className="au-tabs" role="tablist">
+      <button type="button" role="tab" aria-selected={tab === "equipe"} className={tab === "equipe" ? "on" : ""} onClick={() => setTab("equipe")}><Icon name="scissors" /> Sou da barbearia</button>
+      <button type="button" role="tab" aria-selected={tab === "cliente"} className={tab === "cliente" ? "on" : ""} onClick={() => setTab("cliente")}><Icon name="users" /> Sou cliente</button>
+    </div>
+
+    {tab === "equipe" ? <section className="au-card">
+      <div><span className="eyebrow">Dono, recepção e barbeiros</span><h1>Entrar no painel</h1></div>
+      <form className="pn-form" onSubmit={(e) => {
+        e.preventDefault();
+        const email = formValue(e, "email"), senha = formValue(e, "senha");
+        run(async () => { await post("/api/auth/equipe", { acao: "entrar", email, senha }); location.href = "/painel"; });
+      }}>
+        <label>E-mail<input name="email" type="email" required autoComplete="email" inputMode="email" /></label>
+        <PasswordInput />
+        <ErrorLine text={error} />
+        <button className="cta" disabled={busy}>{busy ? "Entrando…" : "Entrar"}</button>
+      </form>
+      <ul className="au-who">
+        <li><Icon name="check" /><span><b>Dono:</b> crie a conta da barbearia uma vez e entre sempre com o seu e-mail.</span></li>
+        <li><Icon name="check" /><span><b>Recepção e barbeiros:</b> o dono manda um link de convite. Você cria a senha por ele e depois entra aqui.</span></li>
+      </ul>
+      <p className="au-foot">Primeira vez como dono? <Link href="/criar-conta">Criar conta da barbearia</Link></p>
+    </section> : <section className="au-card">
+      <div><span className="eyebrow">Clientes</span><h1>Entre pelo app da sua barbearia</h1></div>
+      <p>Você entra com o seu número do WhatsApp, sem senha: a barbearia manda um código no seu WhatsApp. Use o link ou o QR code que a barbearia te passou, ou procure pelo nome:</p>
+      <label className="pn-form">Nome da barbearia<input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Ex.: Barbearia do Caio" /></label>
+      {q.trim().length >= 3 && <div className="au-search">
+        {found.map((s) => <Link key={s.slug} href={`/b/${s.slug}`}>{s.name}<Icon name="right" /></Link>)}
+        {!found.length && <p className="pn-muted small">Nenhuma barbearia com esse nome.</p>}
+      </div>}
+    </section>}
+  </AuthShell>;
+}
