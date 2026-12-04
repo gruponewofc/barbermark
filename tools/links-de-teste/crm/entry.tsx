@@ -982,7 +982,9 @@ function App() {
     window.addEventListener("hashchange", f); bus.addEventListener("nav", f);
     return () => { window.removeEventListener("hashchange", f); bus.removeEventListener("nav", f); };
   }, []);
-  const p = path === "/" ? (getSess() ? "/painel" : "/entrar") : path;
+  // O link do fundador abre direto no Painel Barbermark (globalThis.__bmHome = "/admin").
+  const home = (globalThis as { __bmHome?: string }).__bmHome;
+  const p = path === "/" ? (home ?? (getSess() ? "/painel" : "/entrar")) : path;
   const page = p.startsWith("/admin") ? <Admin /> : p.startsWith("/entrar") ? <Entrar /> : p.startsWith("/criar-conta") ? <CriarConta />
     : p.startsWith("/convite/") ? <Convite /> : p.startsWith("/b/") ? <AppCliente /> : <Painel />;
   return <><Fragment key={n + p}>{page}</Fragment><TestKit /></>;
