@@ -11,12 +11,13 @@ import {
 import { createCharge, type ProviderName } from "../../../lib/payments";
 import { parseHours, slotProblem, type Block } from "../../../lib/crm/schedule";
 import { sql } from "drizzle-orm";
-import { crmMessages, paymentGateways, whatsappConnections } from "../../../db/schema";
+import { barbershops, crmMessages, paymentGateways, whatsappConnections } from "../../../db/schema";
 import { identify, type Identity } from "../../../lib/auth/session";
 import { cancelSubscription, checkKey, createCardSubscription, createCustomer, createWebhook, onlyDigits, openInvoiceUrl, validCpf } from "../../../lib/payments/asaas";
 import { gatewayConfig, getGateway, publicGateway } from "../../../lib/payments/gateway";
 import { cardLinkMessage, counterReminder, receiptMessage, renewAfterPayment, type PayMethod } from "../../../lib/crm/billing";
 import { connectEvolution, dispatchPending, getConnection, publicConnection, refreshStatus } from "../../../lib/whatsapp/service";
+import { DEFAULT_COLOR, normalizeHex } from "../../../lib/theme";
 import { enabled as waServerReady } from "../../../lib/whatsapp/evolution";
 import { waDisconnect, waSendText } from "../../../lib/whatsapp/provider";
 import { setReceivedWebhook } from "../../../lib/whatsapp/zapi";
@@ -76,6 +77,7 @@ const actions = z.discriminatedUnion("action", [
   z.object({ action: z.literal("whatsapp_salvar"), instanceId: text(120), token: text(200), clientToken: text(200) }),
   z.object({ action: z.enum(["whatsapp_conectar", "whatsapp_status", "whatsapp_desconectar", "whatsapp_reenviar"]) }),
   z.object({ action: z.literal("whatsapp_teste"), phone }),
+  z.object({ action: z.literal("tema_salvar"), color: z.string().max(9).nullable() }),
   z.object({ action: z.literal("criar_barbearia"), name: text(80) }),
   z.object({ action: z.literal("dados_exemplo") }),
   z.object({ action: z.literal("reiniciar_exemplo") }),
@@ -684,6 +686,13 @@ export async function POST(req: Request) {
         }
         await refreshStatus(db, shop.id);
         break;
+      case "tema_salvar": {
+        // null volta para o verde Barbermark.
+        const color = input.color === null ? null : normalizeHex(input.color);
+        if (input.color !== null && !color) throw new UserError("Cor inválida.");
+        await db.update(barbershops).set({ themeColor: color === DEFAULT_COLOR ? null : color }).where(eq(barbershops.id, shop.id));
+        break;
+      }
       case "whatsapp_status":
         await refreshStatus(db, shop.id);
         break;

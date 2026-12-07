@@ -7,7 +7,7 @@ import { Icon } from "../../effects";
 import { go, lastSegment } from "../../entrar/nav";
 import { AuthShell, ErrorLine, formValue, post, useSubmit } from "../../entrar/auth-ui";
 
-type Shop = { name: string; slug: string; ready: boolean };
+type Shop = { name: string; slug: string; ready: boolean; themeColor?: string | null };
 
 export default function AppCliente() {
   // Lido da URL só no navegador (não aparece na tela, então não muda a hidratação).
@@ -33,7 +33,7 @@ export default function AppCliente() {
     setPhone(tel); setNovo(r.novo); setDevCode(r.devCode ?? ""); setStep("codigo");
   });
 
-  return <AuthShell>
+  return <AuthShell color={shop?.themeColor}>
     <section className="au-card">
       {bad ? <><h1>Ops</h1><p>{bad}</p><p className="au-foot"><Link href="/entrar">Procurar minha barbearia</Link></p></>
         : !shop ? <p>Carregando…</p>

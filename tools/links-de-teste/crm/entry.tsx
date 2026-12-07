@@ -15,6 +15,7 @@ import Admin from "/home/user/barbermark/app/admin/page";
 import { Icon } from "/home/user/barbermark/app/effects";
 import { hashPassword, passwordProblem, sixDigits, slugify, verifyPassword } from "/home/user/barbermark/lib/auth/crypto";
 import { samePhone } from "/home/user/barbermark/lib/whatsapp/inbound";
+import { DEFAULT_COLOR, normalizeHex } from "/home/user/barbermark/lib/theme";
 import { addMonth, can, coverage, parsePlanRow, scope, subStatus, type Role, type Viewer } from "/home/user/barbermark/lib/crm/access";
 import { buildDemo } from "/home/user/barbermark/lib/crm/demo";
 import { cardLinkMessage, counterReminder, planCharges, receiptMessage, renewAfterPayment, type PayMethod } from "/home/user/barbermark/lib/crm/billing";
@@ -594,6 +595,11 @@ async function handle(db: Db, body: Record<string, unknown>, viewer: Viewer) {
     case "whatsapp_salvar":
       text(body.instanceId, 120, "ID da instância");
       return db.doc("crm/whatsapp").set({ status: "aguardando", polls: 0, phone: null, connectedAt: null });
+    case "tema_salvar": {
+      const color = body.color === null ? null : normalizeHex(body.color);
+      if (body.color !== null && !color) throw new UserError("Cor inválida.");
+      return db.doc("crm/shop").update({ themeColor: color === DEFAULT_COLOR ? null : color });
+    }
     case "whatsapp_conectar":
       return db.doc("crm/whatsapp").set({ status: "aguardando", polls: 0, phone: null, connectedAt: null });
     case "whatsapp_status":
@@ -859,7 +865,7 @@ async function authApi(db: Db, url: string, method: string, body: Record<string,
     const busca = (q.get("busca") ?? "").trim().toLowerCase();
     if (q.has("busca")) return { shops: busca.length >= 3 && d.shop.name.toLowerCase().includes(busca) ? [{ name: d.shop.name, slug }] : [] };
     if (q.get("b") !== slug) throw new AuthFail("Barbearia não encontrada. Confira o link.", 404);
-    return { name: d.shop.name, slug, ready: true };
+    return { name: d.shop.name, slug, ready: true, themeColor: (d.shop as { themeColor?: string | null }).themeColor ?? null };
   }
   if (body.b !== slug) throw new AuthFail("Barbearia não encontrada. Confira o link.", 404);
   const phone = String(body.telefone ?? "").replace(/\D/g, "").replace(/^55(?=\d{10,11}$)/, "");

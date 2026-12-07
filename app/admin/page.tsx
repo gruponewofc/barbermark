@@ -10,6 +10,8 @@ import "../motion.css";
 import "../painel/painel.css";
 import "../entrar/auth.css";
 import "./admin.css";
+import { BrandLogo } from "../painel/tema";
+import { applyTheme } from "../../lib/theme";
 
 type ShopRow = {
   id: string; name: string; slug: string | null; createdAt: string; blockedAt: string | null;
@@ -66,7 +68,7 @@ export default function Admin() {
 
   return <Frame>
     <header className="adm-top">
-      <img src="/logo-green.png" alt="Barbermark" width={140} />
+      <BrandLogo width={140} />
       <span className="adm-who">{data.me.name || data.me.email}<button type="button" className="pn-logout" onClick={logout}><Icon name="lock" /> Sair</button></span>
     </header>
     <div className="adm-head">
@@ -94,6 +96,8 @@ export default function Admin() {
 }
 
 function Frame({ children }: { children: React.ReactNode }) {
+  // O Painel Barbermark é sempre verde, mesmo vindo do painel de uma barbearia com outra cor.
+  useEffect(() => { applyTheme(null); }, []);
   return <div className="pn adm"><Effects /><main className="adm-box">{children}</main></div>;
 }
 

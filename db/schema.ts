@@ -27,6 +27,8 @@ export const barbershops = sqliteTable("barbershops", {
   timezone: text("timezone").notNull().default("America/Sao_Paulo"),
   // Bloqueada pela Barbermark (ex.: mensalidade atrasada): ninguém entra no painel.
   blockedAt: text("blocked_at"),
+  // Cor da barbearia (#rrggbb) no painel, no login e no app do cliente. Vazio = verde Barbermark.
+  themeColor: text("theme_color"),
   createdAt: text("created_at").notNull(),
 });
 // Barbearia criada pela Barbermark ainda sem dono: owner_user_id fica "pendente:<id>"

@@ -2,17 +2,21 @@
 
 // Peças visuais das telas de login (mesmo visual do painel).
 import Link from "next/link";
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { applyTheme } from "../../lib/theme";
+import { BrandLogo } from "../painel/tema";
 import { Effects, Icon } from "../effects";
 import "../motion.css";
 import "../painel/painel.css";
 import "./auth.css";
 
-export function AuthShell({ children, wide }: { children: ReactNode; wide?: boolean }) {
+/** color: cor da barbearia (no app do cliente). Sem cor, fica o verde Barbermark. */
+export function AuthShell({ children, wide, color }: { children: ReactNode; wide?: boolean; color?: string | null }) {
+  useEffect(() => { applyTheme(color ?? null); }, [color]);
   return <div className="pn au">
     <Effects />
     <main className={"au-box" + (wide ? " wide" : "")}>
-      <Link href="/" className="au-logo"><img src="/logo-green.png" alt="Barbermark" width={150} /></Link>
+      <Link href="/" className="au-logo"><BrandLogo width={150} /></Link>
       {children}
     </main>
   </div>;

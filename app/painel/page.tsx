@@ -12,6 +12,8 @@ import { chargeStatus, METHOD_TO_CASH, PAY_METHOD_LABEL, type PayMethod } from "
 import { at as atTime, DEFAULT_HOURS, dayOffRange, openSlots, parseHours, slotProblem, waitlistMatches, WEEKDAYS, workWindow, type Block, type WeekHours } from "../../lib/crm/schedule";
 import "../motion.css";
 import "./painel.css";
+import { Aparencia, BrandLogo } from "./tema";
+import { applyTheme } from "../../lib/theme";
 
 // ---------------------------------------------------------------------------
 // Tipos que a API (/api/painel) devolve
@@ -84,7 +86,7 @@ type Gateway = { provider: string; env: string; webhookOk: boolean; lastError: s
 const COUNTER: PayMethod[] = ["pix_balcao", "dinheiro", "cartao_maquininha"];
 type Viewer = { role: Role; professionalId?: string | null; clientId?: string | null };
 type Dashboard = {
-  shop: { id: string; name: string; timezone: string } | null;
+  shop: { id: string; name: string; timezone: string; themeColor?: string | null } | null;
   settings: Settings; clients: Client[]; services: Service[]; professionals: Professional[];
   appointments: Appointment[]; messages: Message[]; campaigns: Campaign[];
   plans: Plan[]; subscriptions: Sub[]; rules: RuleRow[]; members: Member[];
@@ -94,7 +96,7 @@ type Dashboard = {
   support?: { shopName: string; blocked: boolean } | null;
 };
 type Act = (payload: Record<string, unknown>, success?: string) => Promise<Dashboard | false>;
-type View = "inicio" | "agenda" | "conversas" | "clientes" | "campanhas" | "automacoes" | "planos" | "produtos" | "financeiro" | "cadastros" | "whatsapp";
+type View = "inicio" | "agenda" | "conversas" | "clientes" | "campanhas" | "automacoes" | "planos" | "produtos" | "financeiro" | "cadastros" | "whatsapp" | "config";
 
 const VIEWS: { id: View; label: string; short: string; icon: IconName; roles: Role[] }[] = [
   { id: "inicio", label: "Início", short: "Início", icon: "home", roles: ["dono", "recepcao", "barbeiro"] },
@@ -108,6 +110,7 @@ const VIEWS: { id: View; label: string; short: string; icon: IconName; roles: Ro
   { id: "produtos", label: "Produtos e estoque", short: "Estoque", icon: "box", roles: ["dono", "recepcao"] },
   { id: "financeiro", label: "Financeiro", short: "Caixa", icon: "money", roles: ["dono"] },
   { id: "cadastros", label: "Serviços e equipe", short: "Equipe", icon: "scissors", roles: ["dono"] },
+  { id: "config", label: "Configurações", short: "Ajustes", icon: "sliders", roles: ["dono"] },
 ];
 
 const KIND_LABEL: Record<string, string> = { lembrete: "Lembrete", retorno: "Retorno", aniversario: "Aniversário", campanha: "Campanha", manual: "Mensagem", automacao: "Automação", cliente: "Cliente", espera: "Lista de espera", cobranca: "Cobrança" };
@@ -162,6 +165,9 @@ export default function Painel() {
   const [toast, setToast] = useState<{ text: string; bad?: boolean; key: number } | null>(null);
   const [busy, setBusy] = useState(false);
   const [view, setView] = useState<View>("inicio");
+  // Cor da barbearia em todo o painel (e no app do cliente).
+  const themeColor = data?.shop?.themeColor ?? null;
+  useEffect(() => { applyTheme(themeColor); }, [themeColor]);
   const [now, setNow] = useState(0);
   const [chatWith, setChatWith] = useState<string | null>(null);
   // "Ver como": o dono confere o painel de cada área.
@@ -280,7 +286,7 @@ export default function Painel() {
     {viewAs}
     <div className={"pn-app" + (viewAs ? " with-viewas" : "")}>
       <aside className="pn-side">
-        <Link href="/" className="pn-logo"><img src="/logo-green.png" alt="Barbermark" width={138} /></Link>
+        <Link href="/" className="pn-logo"><BrandLogo width={138} /></Link>
         <div className="pn-shop"><span className="avatar">{initials(me?.name ?? who ?? data.shop.name)}</span><div><b>{me ? me.name : who ?? data.shop.name}</b><small><i className="live-dot" /> {role === "dono" ? (data.whatsapp?.status === "conectado" ? (data.whatsapp.provider === "simulado" ? "WhatsApp (simulação)" : "WhatsApp conectado") : "WhatsApp: modo de teste") : `Área: ${ROLE_LABEL[role]}`}</small></div></div>
         <nav aria-label="Seções do painel">
           {views.map((v) => <button key={v.id} type="button" className={shown === v.id ? "on" : ""} aria-current={shown === v.id ? "page" : undefined} onClick={() => setView(v.id)}>
@@ -304,6 +310,7 @@ export default function Painel() {
         {shown === "financeiro" && <Financeiro {...props} />}
         {shown === "cadastros" && <Cadastros {...props} />}
         {shown === "whatsapp" && <WhatsApp {...props} />}
+        {shown === "config" && <Configuracoes {...props} />}
       </main>
     </div>
     {!viewAs && <div className="pn-logout-float m"><Logout /></div>}
@@ -1177,6 +1184,13 @@ function Rule({ n, trigger, title, on, toggle, sent, preview, children }: { n: s
 // ---------------------------------------------------------------------------
 // Serviços e equipe
 // ---------------------------------------------------------------------------
+function Configuracoes({ data, busy, act }: Props) {
+  return <>
+    <Head eyebrow="Configurações" title={<>Deixe o painel com a <span className="hl">cara da sua barbearia</span>.</>} />
+    <Aparencia key={data.shop?.themeColor ?? ""} saved={data.shop?.themeColor ?? null} shopName={data.shop?.name ?? ""} busy={busy} act={act} />
+  </>;
+}
+
 function Cadastros({ data, busy, act, say }: Props) {
   const services = current(data.services);
   const team = current(data.professionals);
@@ -1601,7 +1615,7 @@ function ClientApp(props: Props & { showLogout?: boolean }) {
   const cancel = (a: Appointment) => act({ action: "cancelar_meu_horario", appointmentId: a.id }, "Horário cancelado.");
   return <div className="cl-app">
     <header className="cl-head">
-      <img src="/logo-green.png" alt="Barbermark" width={120} />
+      <BrandLogo width={120} />
       <span className="cl-head-r">{data.shop!.name}{showLogout && <Logout />}</span>
     </header>
     <main className={"cl-main" + (tab === "conversa" ? " fixed" : "")} key={tab}>

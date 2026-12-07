@@ -38,7 +38,7 @@ export async function GET(req: Request) {
     const shop = await shopBySlug(params.get("b") ?? "");
     if (!shop) throw new AuthError("Barbearia não encontrada. Confira o link.", 404);
     const conn = await getConnection(getDb(), shop.id);
-    return ok({ name: shop.name, slug: shop.slug, ready: conn?.status === "conectado" || isLocal(req) });
+    return ok({ name: shop.name, slug: shop.slug, themeColor: shop.themeColor ?? null, ready: conn?.status === "conectado" || isLocal(req) });
   } catch (error) {
     return fail(error);
   }

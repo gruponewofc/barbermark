@@ -14,33 +14,33 @@ body{background:#000}
   background-image:linear-gradient(90deg,var(--g) 1px,transparent 1px),linear-gradient(var(--g) 1px,transparent 1px),
     linear-gradient(90deg,var(--w) 1px,transparent 1px),linear-gradient(var(--w) 1px,transparent 1px);
   background-size:132px 132px,132px 132px,33px 33px,33px 33px;background-position:-1px -1px}
-.bg:before{--g:#a3f91017;--w:#ffffff09;
+.bg:before{--g:color-mix(in srgb,var(--green) 9%,transparent);--w:#ffffff09;
   -webkit-mask-image:radial-gradient(120% 85% at 50% 0%,#000 35%,#0007 70%,#0003);mask-image:radial-gradient(120% 85% at 50% 0%,#000 35%,#0007 70%,#0003)}
 /* o mesmo grid, bem mais aceso, visível só em volta do mouse */
-.bg:after{--g:#a3f910d0;--w:#a3f91045;opacity:0;transition:opacity .5s ease;
+.bg:after{--g:color-mix(in srgb,var(--green) 82%,transparent);--w:color-mix(in srgb,var(--green) 27%,transparent);opacity:0;transition:opacity .5s ease;
   -webkit-mask-image:radial-gradient(280px circle at var(--mx) var(--my),#000,#0007 45%,transparent 72%);
   mask-image:radial-gradient(280px circle at var(--mx) var(--my),#000,#0007 45%,transparent 72%)}
 .bg-glow{position:absolute;left:0;top:0;width:640px;height:640px;margin:-320px 0 0 -320px;border-radius:50%;
-  background:radial-gradient(circle,#a3f9102e 0,#a3f91010 35%,transparent 65%);
+  background:radial-gradient(circle,color-mix(in srgb,var(--green) 18%,transparent) 0,color-mix(in srgb,var(--green) 6%,transparent) 35%,transparent 65%);
   transform:translate3d(var(--mx),var(--my),0);opacity:0;transition:opacity .6s ease}
 .pointer-on .bg:after,.pointer-on .bg-glow{opacity:1}
 /* um respiro de luz no topo, mesmo sem mouse */
 .bg-glow:before{content:"";position:fixed;left:50%;top:-30vh;width:120vw;height:70vh;transform:translateX(-50%);
-  background:radial-gradient(closest-side,#a3f91014,transparent);animation:breathe 9s ease-in-out infinite}
+  background:radial-gradient(closest-side,color-mix(in srgb,var(--green) 8%,transparent),transparent);animation:breathe 9s ease-in-out infinite}
 @keyframes breathe{50%{opacity:.45}}
 
 /* seções deixam o grid aparecer */
 .hero{background:linear-gradient(to bottom,transparent 70%,#000c)!important}
 .tint{background:transparent}
 .feature,.plans{position:relative}
-.crm-section,.capabilities-section{border-top-color:#a3f9101f}
+.crm-section,.capabilities-section{border-top-color:color-mix(in srgb,var(--green) 12%,transparent)}
 
 /* ---- Cabeçalho -------------------------------------------------------------- */
 .header{transition:background .35s ease,border-color .35s ease,backdrop-filter .35s ease}
-.header.scrolled{background:#000000b8;-webkit-backdrop-filter:blur(14px) saturate(140%);backdrop-filter:blur(14px) saturate(140%);border-bottom-color:#a3f9102b}
+.header.scrolled{background:#000000b8;-webkit-backdrop-filter:blur(14px) saturate(140%);backdrop-filter:blur(14px) saturate(140%);border-bottom-color:color-mix(in srgb,var(--green) 17%,transparent)}
 .nav nav a{position:relative;transition:color .25s ease}
 .nav nav a:after{content:"";position:absolute;left:0;right:0;bottom:-8px;height:2px;border-radius:2px;background:var(--green);
-  transform:scaleX(0);transform-origin:left;transition:transform .35s var(--ease);box-shadow:0 0 10px #a3f910aa}
+  transform:scaleX(0);transform-origin:left;transition:transform .35s var(--ease);box-shadow:0 0 10px color-mix(in srgb,var(--green) 67%,transparent)}
 .nav nav a:hover:after,.nav nav a.current:after{transform:scaleX(1)}
 .nav nav a.current{color:var(--ink)}
 
@@ -51,8 +51,8 @@ body{background:#000}
 .cta:after{content:"";position:absolute;inset:0;z-index:-1;
   background:linear-gradient(105deg,transparent 30%,#ffffff8c 48%,transparent 66%);transform:translateX(-120%)}
 @media (hover:hover){
-  .cta:hover{background:#b5ff48;transform:translate(var(--tx,0),calc(var(--ty,0px) - 5px));
-    box-shadow:0 16px 34px #a3f91045,0 0 0 1px #d4ff8f inset,0 0 26px #a3f91050}
+  .cta:hover{background:color-mix(in srgb,var(--green) 77%,#fff);transform:translate(var(--tx,0),calc(var(--ty,0px) - 5px));
+    box-shadow:0 16px 34px color-mix(in srgb,var(--green) 27%,transparent),0 0 0 1px color-mix(in srgb,var(--green) 47%,#fff) inset,0 0 26px color-mix(in srgb,var(--green) 31%,transparent)}
   .cta:hover:after{transform:translateX(120%);transition:transform .8s var(--ease)}
 }
 .cta:active{transform:translate(var(--tx,0),calc(var(--ty,0px) - 1px)) scale(.98);transition-duration:.12s}
@@ -64,24 +64,24 @@ body{background:#000}
 .glow:before,.glow:after{content:"";position:absolute;border-radius:inherit;pointer-events:none;opacity:0;transition:opacity .35s ease}
 /* borda que acende onde o mouse está */
 .glow:before{inset:-1px;padding:1px;z-index:2;
-  background:radial-gradient(220px circle at var(--x,50%) var(--y,50%),#a3f910,#a3f91066 35%,transparent 70%);
+  background:radial-gradient(220px circle at var(--x,50%) var(--y,50%),var(--green),color-mix(in srgb,var(--green) 40%,transparent) 35%,transparent 70%);
   -webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;
   mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0)}
 /* luz suave por dentro */
-.glow:after{inset:0;z-index:0;background:radial-gradient(360px circle at var(--x,50%) var(--y,50%),#a3f91014,transparent 60%)}
+.glow:after{inset:0;z-index:0;background:radial-gradient(360px circle at var(--x,50%) var(--y,50%),color-mix(in srgb,var(--green) 8%,transparent),transparent 60%)}
 .glow>*{position:relative;z-index:1}
 @media (hover:hover) and (pointer:fine){
   .glow:hover:before,.glow:hover:after{opacity:1}
-  .crm-card.glow:hover,.capability-card.glow:hover{transform:translateY(-6px);border-color:#a3f91040;
-    box-shadow:0 22px 44px #000c,0 10px 30px #a3f91014}
-  .plan-card.glow:hover{border-color:#a3f91040;box-shadow:0 0 80px #a3f91012}
+  .crm-card.glow:hover,.capability-card.glow:hover{transform:translateY(-6px);border-color:color-mix(in srgb,var(--green) 25%,transparent);
+    box-shadow:0 22px 44px #000c,0 10px 30px color-mix(in srgb,var(--green) 8%,transparent)}
+  .plan-card.glow:hover{border-color:color-mix(in srgb,var(--green) 25%,transparent);box-shadow:0 0 80px color-mix(in srgb,var(--green) 7%,transparent)}
   .dashboard.glow:hover{transform:translateY(-4px) rotate(-.3deg)}
 }
-.visual.glow:after{background:radial-gradient(360px circle at var(--x,50%) var(--y,50%),#a3f91022,transparent 60%)}
+.visual.glow:after{background:radial-gradient(360px circle at var(--x,50%) var(--y,50%),color-mix(in srgb,var(--green) 13%,transparent),transparent 60%)}
 .capability-card,.crm-card{background:#0d110cd9;-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px)}
 .plan-card{background:#000000b0;-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
-.capability-card>span{display:grid;place-items:center;width:28px;height:28px;flex:0 0 28px;border-radius:9px;background:#18230e;line-height:1;transition:transform .5s var(--spring),background .3s,color .3s}
-@media (hover:hover){.capability-card:hover>span{transform:rotate(-8deg) scale(1.12);background:var(--green);color:#152008}}
+.capability-card>span{display:grid;place-items:center;width:28px;height:28px;flex:0 0 28px;border-radius:9px;background:color-mix(in srgb,var(--green) 9%,#0b0d0b);line-height:1;transition:transform .5s var(--spring),background .3s,color .3s}
+@media (hover:hover){.capability-card:hover>span{transform:rotate(-8deg) scale(1.12);background:var(--green);color:var(--on-green)}}
 
 /* ---- Entrada ao rolar --------------------------------------------------------------- */
 .js [data-reveal]{opacity:0;transform:translateY(26px);filter:blur(4px);
@@ -96,11 +96,11 @@ body{background:#000}
 .intro>:nth-child(4){animation-delay:.24s}.intro>:nth-child(5){animation-delay:.32s}
 .hero-art{animation:rise 1.1s var(--ease) .15s both}
 @keyframes rise{from{opacity:0;transform:translateY(22px);filter:blur(6px)}}
-.app-badge{display:inline-flex;align-items:center;gap:8px;border:1px solid #a3f91026}
-.live-dot{width:7px;height:7px;border-radius:50%;background:var(--green);box-shadow:0 0 0 0 #a3f910aa;animation:pulse 2s ease-out infinite}
-@keyframes pulse{70%{box-shadow:0 0 0 8px #a3f91000}100%{box-shadow:0 0 0 0 #a3f91000}}
-.hero-shape{box-shadow:inset 0 0 80px #a3f9100a}
-.hero-shape img{animation:drift 14s ease-in-out infinite;filter:drop-shadow(0 0 30px #a3f91033)}
+.app-badge{display:inline-flex;align-items:center;gap:8px;border:1px solid color-mix(in srgb,var(--green) 15%,transparent)}
+.live-dot{width:7px;height:7px;border-radius:50%;background:var(--green);box-shadow:0 0 0 0 color-mix(in srgb,var(--green) 67%,transparent);animation:pulse 2s ease-out infinite}
+@keyframes pulse{70%{box-shadow:0 0 0 8px color-mix(in srgb,var(--green) 0%,transparent)}100%{box-shadow:0 0 0 0 color-mix(in srgb,var(--green) 0%,transparent)}}
+.hero-shape{box-shadow:inset 0 0 80px color-mix(in srgb,var(--green) 4%,transparent)}
+.hero-shape img{animation:drift 14s ease-in-out infinite;filter:drop-shadow(0 0 30px color-mix(in srgb,var(--green) 20%,transparent))}
 @keyframes drift{50%{transform:rotate(-4deg) translateY(-10px) scale(1.03)}}
 .gauge{animation:bob 6s ease-in-out infinite;--r:-4deg}
 .command{animation:bob 7s ease-in-out -2s infinite;--r:3deg}
@@ -108,9 +108,9 @@ body{background:#000}
 .calendar{transition:transform .6s var(--ease)}
 .slot{transition:background .5s ease,color .5s ease}
 .slot.fresh{animation:booked 1.1s var(--ease)}
-@keyframes booked{0%{transform:scale(.6);background:var(--green);color:#152008;box-shadow:0 0 0 0 #a3f91099}
-  60%{transform:scale(1.06);box-shadow:0 0 0 6px #a3f91000}100%{transform:none}}
-.arc{border-top-color:#8adb28;transform:rotate(calc((var(--p,72) - 72) * 1.8deg));transition:transform .8s var(--ease)}
+@keyframes booked{0%{transform:scale(.6);background:var(--green);color:var(--on-green);box-shadow:0 0 0 0 color-mix(in srgb,var(--green) 60%,transparent)}
+  60%{transform:scale(1.06);box-shadow:0 0 0 6px color-mix(in srgb,var(--green) 0%,transparent)}100%{transform:none}}
+.arc{border-top-color:color-mix(in srgb,var(--green) 86%,#0b0d0b);transform:rotate(calc((var(--p,72) - 72) * 1.8deg));transition:transform .8s var(--ease)}
 .gauge strong{font-variant-numeric:tabular-nums}
 .swap{animation:swap .6s var(--ease)}
 .command .swap{display:grid;gap:3px}
@@ -131,13 +131,13 @@ body{background:#000}
 .js .crm-card.in .text{animation:show .5s var(--ease) calc(var(--d,0ms) + 1.4s) forwards}
 @keyframes hide{to{opacity:0;visibility:hidden}}
 @keyframes show{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
-.crm-number{box-shadow:0 0 18px #a3f91055}
+.crm-number{box-shadow:0 0 18px color-mix(in srgb,var(--green) 33%,transparent)}
 
 /* ---- Celular e painel ------------------------------------------------------------------- */
-.phone{transition:transform .6s var(--ease);box-shadow:0 25px 60px #000,0 0 60px #a3f91014}
+.phone{transition:transform .6s var(--ease);box-shadow:0 25px 60px #000,0 0 60px color-mix(in srgb,var(--green) 8%,transparent)}
 @media (hover:hover){.phone-scene:hover .phone{transform:translateY(-6px) rotate(-1.5deg)}}
 .timechips span{transition:background .35s ease,color .35s ease,border-color .35s ease}
-.timechips span.on{background:#37482b;color:#d8ffad;border-color:var(--green);font-weight:700}
+.timechips span.on{background:#37482b;color:color-mix(in srgb,var(--green) 35%,#fff);border-color:var(--green);font-weight:700}
 .phone-float{animation:toast 2.8s var(--ease) both}
 .phone-float>span{display:grid;place-items:center;padding:5px}
 @keyframes toast{0%{opacity:0;transform:translateY(12px) scale(.96)}12%,85%{opacity:1;transform:none}100%{opacity:.0;transform:translateY(-4px)}}
@@ -164,16 +164,16 @@ body{background:#000}
 .inbox-head small{display:flex;align-items:center;gap:7px;color:var(--green);font-size:11px;font-weight:700;letter-spacing:.04em;white-space:nowrap}
 .inbox-list button{display:grid;grid-template-columns:38px minmax(0,1fr) auto;gap:11px;align-items:center;text-align:left;padding:13px 18px;border:0;border-bottom:1px solid #161b15;background:transparent;color:var(--ink);transition:background .3s ease}
 .inbox-list button:hover{background:#0f150d}
-.inbox-list button.on{background:#13200c;box-shadow:inset 3px 0 0 var(--green)}
-.avatar{display:grid;place-items:center;width:38px;height:38px;border-radius:50%;background:#1b2614;color:var(--green);font-size:13px;font-weight:800}
-.on .avatar{background:var(--green);color:#152008}
+.inbox-list button.on{background:color-mix(in srgb,var(--green) 7%,#0b0d0b);box-shadow:inset 3px 0 0 var(--green)}
+.avatar{display:grid;place-items:center;width:38px;height:38px;border-radius:50%;background:color-mix(in srgb,var(--green) 11%,#0b0d0b);color:var(--green);font-size:13px;font-weight:800}
+.on .avatar{background:var(--green);color:var(--on-green)}
 .who{display:grid;min-width:0}
 .who b{font-size:14px}
 .who small{color:var(--sub);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .meta{display:grid;justify-items:end;gap:4px}
 .meta small{color:var(--sub);font-size:11px;font-variant-numeric:tabular-nums}
-.meta em{font-size:10px;font-weight:800;letter-spacing:.05em;text-transform:uppercase;color:var(--green);background:#18230e;border-radius:6px;padding:2px 6px}
-.inbox-chat{display:flex;flex-direction:column;min-width:0;background:radial-gradient(120% 80% at 100% 0%,#a3f9100a,transparent 60%)}
+.meta em{font-size:10px;font-weight:800;letter-spacing:.05em;text-transform:uppercase;color:var(--green);background:color-mix(in srgb,var(--green) 9%,#0b0d0b);border-radius:6px;padding:2px 6px}
+.inbox-chat{display:flex;flex-direction:column;min-width:0;background:radial-gradient(120% 80% at 100% 0%,color-mix(in srgb,var(--green) 4%,transparent),transparent 60%)}
 .chat-top{display:flex;align-items:center;gap:11px;padding:13px 18px;border-bottom:1px solid var(--line)}
 .chat-top div{display:grid;min-width:0}
 .chat-top b{font-size:15px}
@@ -182,9 +182,9 @@ body{background:#000}
 .chat-body>*{flex:0 0 auto}
 .msg{max-width:82%;margin:0;padding:10px 13px;font-size:14px;line-height:1.45;animation:pop .45s var(--spring) both}
 @keyframes pop{from{opacity:0;transform:translateY(8px) scale(.96)}}
-.msg.crm{align-self:flex-end;background:#1d3410;color:#effde2;border:1px solid #2f5418;border-radius:14px 14px 4px 14px}
+.msg.crm{align-self:flex-end;background:color-mix(in srgb,var(--green) 15%,#0b0d0b);color:color-mix(in srgb,var(--green) 13%,#fff);border:1px solid #2f5418;border-radius:14px 14px 4px 14px}
 .msg.cliente{align-self:flex-start;background:#171b16;color:var(--ink);border:1px solid #262b24;border-radius:14px 14px 14px 4px}
-.msg.agenda{align-self:center;display:flex;align-items:center;gap:7px;max-width:100%;background:transparent;border:1px dashed #a3f91066;color:var(--green);border-radius:999px;font-size:12px;font-weight:700;padding:6px 12px}
+.msg.agenda{align-self:center;display:flex;align-items:center;gap:7px;max-width:100%;background:transparent;border:1px dashed color-mix(in srgb,var(--green) 40%,transparent);color:var(--green);border-radius:999px;font-size:12px;font-weight:700;padding:6px 12px}
 .typing-msg{display:flex;gap:4px;align-items:center;height:36px}
 .typing-msg i{width:6px;height:6px;border-radius:50%;background:currentColor;opacity:.5;animation:dots 1s ease-in-out infinite}
 .typing-msg i:nth-child(2){animation-delay:.15s}.typing-msg i:nth-child(3){animation-delay:.3s}
@@ -206,7 +206,7 @@ body{background:#000}
 
 /* ---- Foto de referência (risquinho) ------------------------------------------------ */
 .ref-photo{display:block;flex:0 0 auto;border-radius:10px}
-.phone-card.ref-card{grid-template-columns:38px minmax(0,1fr);gap:9px;align-items:center;border-style:dashed;border-color:#4d6a2c}
+.phone-card.ref-card{grid-template-columns:38px minmax(0,1fr);gap:9px;align-items:center;border-style:dashed;border-color:color-mix(in srgb,var(--green) 41%,#0b0d0b)}
 .ref-card div{display:grid;min-width:0}
 .ref-card span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .msg.with-photo{display:grid;gap:8px}

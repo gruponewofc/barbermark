@@ -1,0 +1,1 @@
+ALTER TABLE `barbershops` ADD `theme_color` text;
