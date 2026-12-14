@@ -390,3 +390,11 @@ export const invites = sqliteTable("invites", {
   usedAt: text("used_at"),
   createdAt: text("created_at").notNull(),
 });
+
+// Limite de tentativas (senha errada, pedidos de código, formulários públicos).
+// Cada linha é uma tentativa; as antigas são apagadas aos poucos.
+export const rateHits = sqliteTable("rate_hits", {
+  id: text("id").primaryKey(),
+  bucket: text("bucket").notNull(),
+  at: integer("at").notNull(),
+}, (t) => [index("rate_hits_bucket_idx").on(t.bucket, t.at)]);

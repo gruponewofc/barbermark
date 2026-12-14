@@ -30,26 +30,6 @@ export async function getShopForUser(db: Db, userId: string) {
   return shop ?? null;
 }
 
-/**
- * Descobre a barbearia e a área de quem entrou: dono (criou a barbearia),
- * recepção (convidada por e-mail), barbeiro (e-mail no cadastro da equipe)
- * ou cliente (e-mail no cadastro do cliente).
- */
-export async function resolveAccess(db: Db, userId: string, email: string | null): Promise<{ shop: Shop; viewer: Viewer } | null> {
-  const own = await getShopForUser(db, userId);
-  if (own) return { shop: own, viewer: { role: "dono" } };
-  const mail = email?.trim().toLowerCase();
-  if (!mail) return null;
-  const byShop = async (shopId: string) => (await db.select().from(barbershops).where(eq(barbershops.id, shopId)).limit(1))[0];
-  const [member] = await db.select().from(members).where(eq(members.email, mail)).limit(1);
-  if (member) return { shop: await byShop(member.shopId), viewer: { role: "recepcao" } };
-  const [pro] = await db.select().from(professionals).where(and(eq(professionals.email, mail), isNull(professionals.removedAt))).limit(1);
-  if (pro) return { shop: await byShop(pro.shopId), viewer: { role: "barbeiro", professionalId: pro.id } };
-  const [client] = await db.select().from(clients).where(eq(clients.email, mail)).limit(1);
-  if (client) return { shop: await byShop(client.shopId), viewer: { role: "cliente", clientId: client.id } };
-  return null;
-}
-
 /** Endereço único do app dos clientes (barbearia-do-caio, barbearia-do-caio-2…). */
 export async function uniqueSlug(db: Db, name: string) {
   const base = slugify(name);
@@ -69,7 +49,7 @@ export async function accessFor(db: Db, id: Identity | null) {
   return access && (access.support || !access.shop.blockedAt) ? access : null;
 }
 
-type Access = { shop: Shop & { slug?: string | null; blockedAt?: string | null }; viewer: Viewer; support?: boolean };
+type Access = { shop: Shop & { slug?: string | null; blockedAt?: string | null; themeColor?: string | null }; viewer: Viewer; support?: boolean };
 export async function rawAccessFor(db: Db, id: Identity | null): Promise<Access | null> {
   if (!id) return null;
   // Modo suporte: administrador da Barbermark vê a barbearia como dono (até bloqueada).
@@ -94,8 +74,8 @@ export async function rawAccessFor(db: Db, id: Identity | null): Promise<Access 
   if (member) return { shop: await byShop(member.shopId), viewer: { role: "recepcao" } };
   const [pro] = await db.select().from(professionals).where(and(eq(professionals.userId, id.userId), isNull(professionals.removedAt))).limit(1);
   if (pro) return { shop: await byShop(pro.shopId), viewer: { role: "barbeiro", professionalId: pro.id } };
-  // Só na hospedagem do ChatGPT o e-mail vem verificado; no login próprio, só vale convite aceito.
-  return id.viaChatGPT ? resolveAccess(db, id.userId, id.email) : null;
+  // Acesso só por convite aceito (ligado ao userId). E-mail sozinho nunca dá acesso.
+  return null;
 }
 
 export async function createShop(db: Db, userId: string, name: string) {

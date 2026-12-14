@@ -2,6 +2,7 @@ import { z } from "zod";
 import { getDb } from "../../../db";
 import { leads } from "../../../db/schema";
 import { revenues } from "../../../lib/lead-fields";
+import { clientIp, hit } from "../../../lib/auth/limit";
 
 const schema = z.object({
   id: z.string().uuid(),
@@ -26,6 +27,11 @@ export async function POST(req: Request) {
   catch { return Response.json({ error: "Dados inválidos." }, { status: 400 }); }
   const result = schema.safeParse(payload);
   if (!result.success) return Response.json({ error: "Confira os campos e tente novamente." }, { status: 400 });
+  try {
+    await hit(getDb(), `lead:ip:${clientIp(req)}`, 5, 3_600_000);
+  } catch {
+    return Response.json({ error: "Muitos envios. Tente de novo mais tarde." }, { status: 429 });
+  }
   try {
     await getDb().insert(leads).values({ ...result.data, createdAt: new Date().toISOString() }).onConflictDoNothing();
     return Response.json({ ok: true }, { status: 201 });

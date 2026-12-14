@@ -8,6 +8,7 @@ import { getDb } from "../../../../db";
 import { barbershops, invites, members, PENDING_OWNER, professionals, sessions, users } from "../../../../db/schema";
 import { hashPassword, passwordProblem, randomToken, sha256 } from "../../../../lib/auth/crypto";
 import { AuthError, fail, ok, readJson, str } from "../../../../lib/auth/http";
+import { clientIp, hit } from "../../../../lib/auth/limit";
 import { createSession, identify } from "../../../../lib/auth/session";
 import { accessFor, getShopForUser, uuid } from "../../../../lib/crm/store";
 
@@ -80,6 +81,7 @@ export async function POST(req: Request) {
   try {
     const db = getDb();
     const body = await readJson(req);
+    await hit(db, `convite:ip:${clientIp(req)}`, 20, 3_600_000);
     const inv = await findInvite(str(body.t, 80));
     if (!inv) throw new AuthError("Esse convite não vale mais. Peça um novo para o dono da barbearia.", 404);
     const senha = typeof body.senha === "string" ? body.senha.slice(0, 200) : "";

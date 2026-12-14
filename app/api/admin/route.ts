@@ -1,3 +1,4 @@
+import { env } from "cloudflare:workers";
 // Painel Barbermark (administração da plataforma). Só os e-mails em ADMIN_EMAILS.
 // GET                                                      → barbearias + configurações
 // POST { acao: "primeiro_acesso", nome, email, senha }     → cria a conta do administrador
@@ -15,6 +16,7 @@ import { barbershops, clients, crmSettings, invites, members, PENDING_OWNER, pro
 import { DEFAULT_TEMPLATES } from "../../../lib/crm/engine";
 import { hashPassword, passwordProblem, randomToken, sha256 } from "../../../lib/auth/crypto";
 import { AuthError, emailOk, fail, ok, readJson, str } from "../../../lib/auth/http";
+import { clientIp, hit, sameSecret } from "../../../lib/auth/limit";
 import { appOrigin, isAdmin, isAdminEmail } from "../../../lib/auth/platform";
 import { clearSupportCookie, createSession, identify, supportCookie } from "../../../lib/auth/session";
 import { getShopForUser, uniqueSlug, uuid } from "../../../lib/crm/store";
@@ -77,8 +79,14 @@ export async function POST(req: Request) {
     if (acao === "primeiro_acesso") {
       const email = str(body.email).toLowerCase(), nome = str(body.nome, 80);
       const senha = typeof body.senha === "string" ? body.senha.slice(0, 200) : "";
+      await hit(db, `primeiro:ip:${clientIp(req)}`, 5, 60 * 60_000);
+      // Sem o código de instalação (segredo ADMIN_SETUP_CODE, só o fundador tem), ninguém cria a conta de
+      // administrador, nem quem descobrir o e-mail do fundador antes dele entrar a primeira vez.
+      const setup = (env as unknown as { ADMIN_SETUP_CODE?: string }).ADMIN_SETUP_CODE ?? "";
+      if (setup.length < 12) throw new AuthError("O primeiro acesso está desligado. Fale com quem instalou o sistema.", 403);
+      if (!sameSecret(str(body.codigo, 200), setup)) throw new AuthError("Código de instalação errado.", 403);
       if (!emailOk(email) || !isAdminEmail(email)) throw new AuthError("Esse e-mail não é de administrador da Barbermark.", 403);
-      const weak = passwordProblem(senha);
+      const weak = senha.length < 12 ? "A senha do administrador precisa ter pelo menos 12 caracteres." : passwordProblem(senha);
       if (weak) throw new AuthError(weak);
       const [exists] = await db.select({ id: users.id }).from(users).where(eq(users.email, email)).limit(1);
       if (exists) throw new AuthError("Essa conta já existe. Entre pela tela de login.", 409);

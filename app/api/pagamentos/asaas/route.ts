@@ -8,11 +8,12 @@ import { receiptMessage, renewAfterPayment } from "../../../../lib/crm/billing";
 import { canContact } from "../../../../lib/crm/engine";
 import { sendManual, uuid } from "../../../../lib/crm/store";
 import { parseAsaasWebhook } from "../../../../lib/payments/asaas";
+import { sameSecret } from "../../../../lib/auth/limit";
 
 export async function POST(req: Request) {
   const secret = new URL(req.url).searchParams.get("s") ?? "";
   const header = req.headers.get("asaas-access-token") ?? "";
-  if (secret.length < 32 || header !== secret) return new Response("Não autorizado.", { status: 401 });
+  if (secret.length < 32 || !sameSecret(header, secret)) return new Response("Não autorizado.", { status: 401 });
   const db = getDb();
   const [gw] = await db.select().from(paymentGateways).where(eq(paymentGateways.webhookToken, secret)).limit(1);
   if (!gw) return new Response("Não autorizado.", { status: 401 });

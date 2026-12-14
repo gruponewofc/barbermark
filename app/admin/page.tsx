@@ -107,15 +107,16 @@ function AdminLogin({ onDone }: { onDone: () => void }) {
   return <Frame><section className="au-card adm-login">
     <div><span className="eyebrow">Painel Barbermark</span><h1>{first ? "Primeiro acesso do administrador" : "Entrar como administrador"}</h1></div>
     {first ? <>
-      <p>Use o e-mail de administrador configurado na Barbermark. Isso só funciona uma vez: depois, entre com e-mail e senha.</p>
+      <p>Use o e-mail de administrador e o código de instalação que você recebeu de quem instalou o sistema. Isso só funciona uma vez: depois, entre com e-mail e senha.</p>
       <form className="pn-form" onSubmit={(e) => {
         e.preventDefault();
-        const body = { acao: "primeiro_acesso", nome: formValue(e, "nome"), email: formValue(e, "email"), senha: formValue(e, "senha") };
+        const body = { acao: "primeiro_acesso", nome: formValue(e, "nome"), email: formValue(e, "email"), senha: formValue(e, "senha"), codigo: formValue(e, "codigo") };
         run(async () => { await post("/api/admin", body); onDone(); });
       }}>
         <label>Seu nome<input name="nome" required maxLength={80} autoComplete="name" /></label>
         <label>E-mail de administrador<input name="email" type="email" required autoComplete="email" /></label>
-        <PasswordInput autoComplete="new-password" label="Crie uma senha" hint="Pelo menos 8 caracteres, com letras e números." />
+        <label>Código de instalação<input name="codigo" required autoComplete="off" spellCheck={false} /></label>
+        <PasswordInput autoComplete="new-password" label="Crie uma senha forte" hint="Pelo menos 12 caracteres, com letras e números. É a chave de todas as barbearias." />
         <ErrorLine text={error} />
         <button className="cta" disabled={busy}>{busy ? "Criando…" : "Criar acesso e entrar"}</button>
       </form>

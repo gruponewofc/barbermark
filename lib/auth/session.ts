@@ -64,11 +64,7 @@ export async function identify(db: Db, req: Request): Promise<Identity | null> {
     }
     if (s?.kind === "cliente" && s.shopId && s.clientId) return { kind: "cliente", shopId: s.shopId, clientId: s.clientId };
   }
-  // Hospedagem no ChatGPT Sites (versão atual): o login vem nos cabeçalhos, com e-mail verificado.
-  const oai = req.headers.get("oai-authenticated-user-id");
-  if (oai) {
-    const email = (req.headers.get("oai-authenticated-user-email") ?? "").toLowerCase();
-    return { kind: "equipe", userId: oai, email, name: email, viaChatGPT: true };
-  }
+  // Só vale o cookie de sessão. Nenhum cabeçalho do pedido serve de login: quem manda o pedido
+  // consegue inventar qualquer cabeçalho (antes, "oai-authenticated-user-*" deixava se passar por alguém).
   return null;
 }

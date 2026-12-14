@@ -36,3 +36,11 @@ test("cookie de sessão", () => {
   assert.equal(readCookie(req, "bm_sessao"), "abc123");
   assert.equal(readCookie(new Request("https://x.dev"), "bm_sessao"), null);
 });
+
+test("segredos: comparação sem atalho", async () => {
+  const { sameSecret } = await import("../lib/auth/limit.ts");
+  assert.equal(sameSecret("Bearer abc123", "Bearer abc123"), true);
+  assert.equal(sameSecret("Bearer abc124", "Bearer abc123"), false);
+  assert.equal(sameSecret("Bearer abc", "Bearer abc123"), false);
+  assert.equal(sameSecret("", "x"), false);
+});

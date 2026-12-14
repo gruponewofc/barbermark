@@ -5,10 +5,11 @@
 import { env } from "cloudflare:workers";
 import { getDb } from "../../../../db";
 import { runAllShops } from "../../../../lib/crm/store";
+import { sameSecret } from "../../../../lib/auth/limit";
 
 export async function POST(req: Request) {
   const token = (env as { CRM_CRON_TOKEN?: string }).CRM_CRON_TOKEN;
   if (!token || token.length < 24) return Response.json({ error: "Agendador não configurado." }, { status: 404 });
-  if (req.headers.get("authorization") !== `Bearer ${token}`) return Response.json({ error: "Não autorizado." }, { status: 401 });
+  if (!sameSecret(req.headers.get("authorization") ?? "", `Bearer ${token}`)) return Response.json({ error: "Não autorizado." }, { status: 401 });
   return Response.json(await runAllShops(getDb()));
 }

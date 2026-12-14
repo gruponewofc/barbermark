@@ -162,7 +162,10 @@ async function state(id: Identity, como?: unknown, comoId?: unknown) {
   // O cliente só fica sabendo se dá para pagar no cartão; a chave nunca sai do servidor.
   const gateway = viewer.role === "dono" ? publicGateway(gw) : null;
   // waServer: a Barbermark tem o servidor de WhatsApp próprio; aí o dono só lê o QR code.
-  return { ...scope(await loadDashboard(db, access.shop), viewer), realRole: access.viewer.role, whatsapp, waServer: viewer.role === "dono" && waServerReady(), gateway, cardEnabled: !!gw,
+  const dash = await loadDashboard(db, access.shop);
+  // O navegador só recebe o que a tela usa da barbearia (nada de ids internos do dono).
+  const { id: shopId, name, timezone, slug, themeColor } = access.shop;
+  return { ...scope({ ...dash, shop: { id: shopId, name, timezone, slug, themeColor } }, viewer), realRole: access.viewer.role, whatsapp, waServer: viewer.role === "dono" && waServerReady(), gateway, cardEnabled: !!gw,
     slug: access.shop.slug ?? null, support: access.support ? { shopName: access.shop.name, blocked: !!access.shop.blockedAt } : null, me: id.kind === "equipe" ? { name: id.name, email: id.email, viaChatGPT: id.viaChatGPT } : null };
 }
 
@@ -226,6 +229,12 @@ export async function POST(req: Request) {
       ]);
       const problem = slotProblem(pro.id, start, durationMin, parseHours(pro.workHours), blockRows as Block[], busy);
       if (problem && (viewer.role === "cliente" || !problem.startsWith("Fora do expediente"))) throw new UserError(`${pro.name}: ${problem}`);
+    };
+    /** O código (cliente, serviço, barbeiro) é mesmo desta barbearia? Sem isso, dava para gravar um de outra. */
+    const own = async (table: typeof clients | typeof services | typeof professionals, rowId: string | null | undefined, what: string) => {
+      if (!rowId) return;
+      const [row] = await db.select({ id: table.id }).from(table).where(mine(table, rowId)).limit(1);
+      if (!row) throw new UserError(`${what} não encontrado.`);
     };
     const loadAppt = async (apptId: string) => {
       const [a] = await db.select().from(appointments).where(mine(appointments, apptId)).limit(1);
@@ -446,6 +455,8 @@ export async function POST(req: Request) {
         break;
       case "nova_regra":
       case "editar_regra": {
+        await own(services, input.serviceId, "Serviço");
+        await own(professionals, input.professionalId, "Barbeiro");
         const values = {
           name: input.name, trigger: input.trigger, offset: input.offset, serviceId: input.serviceId ?? null,
           professionalId: input.professionalId ?? null, message: input.message, enabled: input.enabled,
@@ -460,6 +471,7 @@ export async function POST(req: Request) {
       case "novo_plano":
       case "editar_plano": {
         const perks = input.perks ?? [];
+        for (const sid of input.serviceIds) await own(services, sid, "Serviço");
         if (!input.serviceIds.length && !perks.length) throw new UserError("Coloque pelo menos um serviço ou escreva um benefício no plano.");
         const limits = input.limits ? Object.fromEntries(input.serviceIds.map((s) => [s, input.limits![s] ?? null])) : null;
         const values = {
@@ -476,6 +488,7 @@ export async function POST(req: Request) {
       case "assinar_plano": {
         const clientId = viewer.role === "cliente" ? viewer.clientId! : input.clientId;
         if (!clientId) throw new UserError("Escolha o cliente.");
+        await own(clients, clientId, "Cliente");
         const [[p], current] = await Promise.all([
           db.select().from(plans).where(mine(plans, input.planId)).limit(1),
           db.select().from(subscriptions).where(and(eq(subscriptions.shopId, shop.id), eq(subscriptions.clientId, clientId))),
@@ -556,6 +569,7 @@ export async function POST(req: Request) {
         await db.update(professionals).set({ workHours: JSON.stringify(input.hours) }).where(mine(professionals, input.professionalId));
         break;
       case "novo_bloqueio":
+        await own(professionals, input.professionalId, "Barbeiro");
         if (viewer.role === "barbeiro" && input.professionalId !== viewer.professionalId) throw new UserError("Você só pode bloquear a sua agenda.");
         if (Date.parse(input.endsAt) <= Date.parse(input.startsAt)) throw new UserError("O fim precisa ser depois do começo.");
         await db.insert(blocks).values({ id: uuid(), shopId: shop.id, professionalId: input.professionalId, startsAt: input.startsAt, endsAt: input.endsAt, reason: input.reason, kind: input.kind, createdAt: nowIso });
@@ -568,6 +582,9 @@ export async function POST(req: Request) {
         break;
       }
       case "nova_espera":
+        await own(clients, input.clientId, "Cliente");
+        await own(services, input.serviceId, "Serviço");
+        await own(professionals, input.professionalId, "Barbeiro");
         await db.insert(waitlist).values({ id: uuid(), shopId: shop.id, clientId: input.clientId, serviceId: input.serviceId, professionalId: input.professionalId,
           day: input.day, fromTime: input.from, toTime: input.to, status: "ativo", createdAt: nowIso });
         break;
@@ -619,6 +636,7 @@ export async function POST(req: Request) {
         if (p.stock < input.qty) throw new UserError(`Só tem ${p.stock} ${p.name} no estoque.`);
         let professionalId: string | null = viewer.role === "barbeiro" ? viewer.professionalId ?? null : null;
         let clientId = input.clientId ?? null;
+        await own(clients, clientId, "Cliente");
         if (input.appointmentId) {
           const a = await loadAppt(input.appointmentId);
           professionalId = a.professionalId; clientId = a.clientId;

@@ -9,6 +9,7 @@ import { barbershops, clients, loginCodes } from "../../../../db/schema";
 import { sha256, sixDigits } from "../../../../lib/auth/crypto";
 import { AuthError, fail, isLocal, ok, readJson, str } from "../../../../lib/auth/http";
 import { createSession } from "../../../../lib/auth/session";
+import { clientIp, hit } from "../../../../lib/auth/limit";
 import { uuid } from "../../../../lib/crm/store";
 import { samePhone } from "../../../../lib/whatsapp/inbound";
 import { waSendText } from "../../../../lib/whatsapp/provider";
@@ -62,6 +63,9 @@ export async function POST(req: Request) {
         .orderBy(desc(loginCodes.createdAt));
       if (recent[0] && now - Date.parse(recent[0].createdAt) < MIN) throw new AuthError("Espere 1 minuto para pedir outro código.", 429);
       if (recent.length >= 5) throw new AuthError("Muitos códigos pedidos. Tente de novo daqui a uma hora.", 429);
+      // Ninguém usa o WhatsApp da barbearia para mandar código para vários números (o número podia ser banido).
+      await hit(db, `codigo:ip:${clientIp(req)}`, 8, 60 * MIN, "Muitos códigos pedidos deste aparelho. Tente de novo daqui a uma hora.");
+      await hit(db, `codigo:loja:${shop.id}`, 120, 60 * MIN, "O app está recebendo muitos pedidos agora. Tente de novo em alguns minutos.");
       const code = sixDigits();
       await db.insert(loginCodes).values({ id: uuid(), shopId: shop.id, phone, codeHash: await codeHash(shop.id, phone, code),
         expiresAt: new Date(now + 10 * MIN).toISOString(), createdAt: new Date(now).toISOString() });
@@ -81,6 +85,7 @@ export async function POST(req: Request) {
 
     if (str(body.acao, 20) === "confirmar") {
       const code = str(body.codigo, 10).replace(/\D/g, "");
+      await hit(db, `confirmar:ip:${clientIp(req)}`, 30, 60 * MIN);
       const [last] = await db.select().from(loginCodes)
         .where(and(eq(loginCodes.shopId, shop.id), eq(loginCodes.phone, phone), isNull(loginCodes.usedAt), gt(loginCodes.expiresAt, new Date(now).toISOString())))
         .orderBy(desc(loginCodes.createdAt)).limit(1);
