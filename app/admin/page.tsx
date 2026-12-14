@@ -19,7 +19,7 @@ type ShopRow = {
   pending: { email: string | null; name: string | null; expiresAt: string | null } | null;
   clients: number; team: number;
 };
-type Data = { me: { name: string; email: string }; shops: ShopRow[] };
+type Data = { me: { name: string; email: string }; shops: ShopRow[]; appOrigin?: string };
 type Sent = { title: string; text: string; phone: string };
 
 const fmtDate = (iso: string) => new Date(iso).toLocaleDateString("pt-BR", { day: "2-digit", month: "short", year: "numeric" });
@@ -90,7 +90,7 @@ export default function Admin() {
         <div className="adm-list-head"><strong>{data.shops.length} barbearia{data.shops.length === 1 ? "" : "s"}</strong>
           <label className="adm-search"><Icon name="eye" /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Buscar por nome ou e-mail" aria-label="Buscar barbearia" /></label></div>
         {!data.shops.length && <p className="pn-muted">Nenhuma barbearia ainda. Toque em <b>Nova barbearia</b> para liberar o primeiro cliente.</p>}
-        <ul className="adm-list">{shops.map((s) => <ShopItem key={s.id} s={s} onChange={update} onSent={setSent} />)}</ul>
+        <ul className="adm-list">{shops.map((s) => <ShopItem key={s.id} s={s} app={data.appOrigin} onChange={update} onSent={setSent} />)}</ul>
       </section>}
   </Frame>;
 }
@@ -188,7 +188,7 @@ function SentCard({ sent, onClose }: { sent: Sent; onClose: () => void }) {
   </section>;
 }
 
-function ShopItem({ s, onChange, onSent }: { s: ShopRow; onChange: (shops: ShopRow[]) => void; onSent: (s: Sent) => void }) {
+function ShopItem({ s, app, onChange, onSent }: { s: ShopRow; app?: string; onChange: (shops: ShopRow[]) => void; onSent: (s: Sent) => void }) {
   const { busy, error, run } = useSubmit();
   const [mode, setMode] = useState<"" | "senha" | "bloquear">("");
   const [pass, setPass] = useState("");
@@ -201,7 +201,7 @@ function ShopItem({ s, onChange, onSent }: { s: ShopRow; onChange: (shops: ShopR
       <div>
         <b>{s.name} <em className={"adm-tag " + st.cls}>{st.label}</em></b>
         <small>{who ? `${who.name ? who.name + " · " : ""}${who.email}` : "sem dono"} · desde {fmtDate(s.createdAt)}</small>
-        <small>{s.clients} clientes · {s.team} barbeiros{s.slug ? ` · app: ${appUrl(`/b/${s.slug}`).replace(/^https?:\/\//, "")}` : ""}</small>
+        <small>{s.clients} clientes · {s.team} barbeiros{s.slug ? ` · app: ${(app ? `${app}/b/${s.slug}` : appUrl(`/b/${s.slug}`)).replace(/^https?:\/\//, "")}` : ""}</small>
       </div>
     </div>
     <div className="adm-shop-actions">

@@ -15,7 +15,7 @@ import { barbershops, clients, crmSettings, invites, members, PENDING_OWNER, pro
 import { DEFAULT_TEMPLATES } from "../../../lib/crm/engine";
 import { hashPassword, passwordProblem, randomToken, sha256 } from "../../../lib/auth/crypto";
 import { AuthError, emailOk, fail, ok, readJson, str } from "../../../lib/auth/http";
-import { isAdmin, isAdminEmail } from "../../../lib/auth/platform";
+import { appOrigin, isAdmin, isAdminEmail } from "../../../lib/auth/platform";
 import { clearSupportCookie, createSession, identify, supportCookie } from "../../../lib/auth/session";
 import { getShopForUser, uniqueSlug, uuid } from "../../../lib/crm/store";
 
@@ -33,7 +33,7 @@ async function ownerLink(db: Db, req: Request, shopId: string, email: string, na
   await db.update(invites).set({ usedAt: new Date().toISOString() }).where(and(eq(invites.shopId, shopId), eq(invites.role, "dono"), isNull(invites.usedAt)));
   const token = randomToken();
   await db.insert(invites).values({ id: await sha256(token), shopId, role: "dono", refId: shopId, email, name, expiresAt: new Date(Date.now() + WEEK).toISOString(), createdAt: new Date().toISOString() });
-  return `${new URL(req.url).origin}/convite/${token}`;
+  return `${appOrigin(req)}/convite/${token}`;
 }
 
 async function list(db: Db) {
@@ -62,7 +62,7 @@ export async function GET(req: Request) {
   try {
     const db = getDb();
     const id = await requireAdmin(db, req);
-    return ok({ me: { name: id.kind === "equipe" ? id.name : "", email: id.kind === "equipe" ? id.email : "" }, shops: await list(db) });
+    return ok({ appOrigin: appOrigin(req), me: { name: id.kind === "equipe" ? id.name : "", email: id.kind === "equipe" ? id.email : "" }, shops: await list(db) });
   } catch (error) {
     return fail(error);
   }
@@ -122,7 +122,7 @@ export async function POST(req: Request) {
         db.insert(barbershops).values({ id, ownerUserId: ownerId, name, slug: await uniqueSlug(db, name), createdAt: new Date().toISOString() }),
         db.insert(crmSettings).values({ shopId: id, reminderTemplate: DEFAULT_TEMPLATES.reminder, returnTemplate: DEFAULT_TEMPLATES.return, birthdayTemplate: DEFAULT_TEMPLATES.birthday }),
       ]);
-      const loginUrl = `${new URL(req.url).origin}/entrar`;
+      const loginUrl = `${appOrigin(req)}/entrar`;
       return ok({ link: senha ? null : await ownerLink(db, req, id, email, dono), login: senha ? { url: loginUrl, email } : null, shops: await list(db) });
     }
     if (acao === "link_dono") {
@@ -147,7 +147,7 @@ export async function POST(req: Request) {
       await db.update(users).set({ passwordHash: await hashPassword(senha) }).where(eq(users.id, s.ownerUserId));
       await db.delete(sessions).where(eq(sessions.userId, s.ownerUserId)); // desconecta os outros aparelhos
       const [o] = await db.select({ email: users.email }).from(users).where(eq(users.id, s.ownerUserId)).limit(1);
-      return ok({ login: { url: `${new URL(req.url).origin}/entrar`, email: o?.email ?? "" }, shops: await list(db) });
+      return ok({ login: { url: `${appOrigin(req)}/entrar`, email: o?.email ?? "" }, shops: await list(db) });
     }
     if (acao === "suporte") {
       const s = await shopRow();
